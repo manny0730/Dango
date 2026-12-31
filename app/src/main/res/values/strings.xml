@@ -1,3 +1,54 @@
 <resources>
     <string name="app_name">Dango</string>
+
+    <string name="provider_mal_name">MyAnimeList</string>
+    <string name="provider_mal_short">MAL</string>
+    <string name="provider_anilist_name">AniList</string>
+    <string name="provider_anilist_short">AniList</string>
+
+    <string name="onboarding_eyebrow">DUAL ANIME TRACKER</string>
+    <string name="onboarding_title">Your anime lists, effortlessly together.</string>
+    <string name="onboarding_subtitle">Connect MyAnimeList, AniList, or both. Switch accounts in one tap with hardware-backed encrypted sessions.</string>
+    <string name="onboarding_connect_mal">Connect MyAnimeList</string>
+    <string name="onboarding_connect_mal_desc">OAuth2 PKCE via secure browser tab</string>
+    <string name="onboarding_connect_anilist">Connect AniList</string>
+    <string name="onboarding_connect_anilist_desc">GraphQL v2 session via secure browser tab</string>
+    <string name="onboarding_security_note">Tokens are encrypted locally with Android Keystore and never leave your device.</string>
+    <string name="onboarding_connecting">Opening secure sign-in…</string>
+    <string name="onboarding_verifying">Finishing sign-in…</string>
+
+    <string name="nav_watching">Watching</string>
+    <string name="nav_discover">Discover</string>
+
+    <string name="account_switcher_open_cd">Open account switcher for %1$s on %2$s</string>
+    <string name="account_switcher_title">Accounts</string>
+    <string name="account_switcher_subtitle">Switch your active catalog or link a second platform.</string>
+    <string name="account_switcher_active_badge">Active</string>
+    <string name="account_switcher_expired_badge">Session expired</string>
+    <string name="account_switcher_connect_action">Connect</string>
+    <string name="account_switcher_reconnect_action">Reconnect</string>
+    <string name="account_switcher_sign_out_action">Sign out</string>
+    <string name="account_switcher_not_connected">Not connected yet</string>
+    <string name="account_switcher_switched_snackbar">Switched active account to %1$s</string>
+    <string name="account_switcher_signed_out_snackbar">Signed out of %1$s</string>
+    <string name="account_switcher_connected_snackbar">Connected %1$s as %2$s</string>
+
+    <string name="watching_empty_title">Ready for your %1$s watchlist</string>
+    <string name="watching_empty_subtitle">Your encrypted %1$s session is active. Anime list syncing and quick +1 episode controls arrive in Milestone 2.</string>
+    <string name="watching_empty_cta">Manage connected accounts</string>
+
+    <string name="discover_empty_title">Discover on %1$s</string>
+    <string name="discover_empty_subtitle">Seasonal charts, search, and unified MAL–AniList discovery will populate here once catalog sync is wired up.</string>
+    <string name="discover_empty_cta">Switch or add account</string>
+
+    <string name="action_retry">Retry</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="error_auth_cancelled">Sign-in was cancelled. Tap below whenever you are ready to try again.</string>
+    <string name="error_auth_session_expired">Sign-in session expired, please try again.</string>
+    <string name="error_auth_state_mismatch">Sign-in could not be verified (security state mismatch). Please try again.</string>
+    <string name="error_auth_missing_client_id">%1$s Client ID is not configured in local.properties.</string>
+    <string name="error_auth_no_browser">No browser app found to open secure sign-in.</string>
+    <string name="error_auth_rate_limited">AniList is temporarily rate-limiting requests. Try again in %1$d seconds.</string>
+    <string name="error_auth_generic">Could not complete %1$s sign-in. Please check your connection and try again.</string>
+    <string name="avatar_cd">%1$s profile picture</string>
 </resources>
