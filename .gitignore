@@ -2,17 +2,24 @@
 .gradle/
 build/
 
-# Local configuration file (sdk path, etc)
+# Local configuration & API secrets
 local.properties
+secrets.properties
+.env
+.env.*
 
-# Log/OS Files
+# Log & OS files
 *.log
+Thumbs.db
+Desktop.ini
+.DS_Store
 
 # Android Studio generated files and folders
 captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+*.aab
 output.json
 
 # IntelliJ
@@ -22,12 +29,26 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore & release signing files (NEVER COMMIT)
 *.jks
 *.keystore
+*.p12
+keystore.properties
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json
 
 # Android Profiling
 *.hprof
+
+# Local Databases & Debug Dumps
+*.db
+*.sqlite
+debug_tokens.txt
+
+# AI & Antigravity Config (Keep in D:\AI_Config\.gemini)
+AGENTS.md
+CLAUDE.md
+.gemini/
+.antigravity/
+.cursorrules
