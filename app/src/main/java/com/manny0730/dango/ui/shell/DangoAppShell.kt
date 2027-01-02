@@ -1,7 +1,11 @@
 package com.manny0730.dango.ui.shell
 
+import android.Manifest
 import android.content.res.Configuration
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,15 +34,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -62,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -80,13 +90,30 @@ import androidx.navigation.toRoute
 import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.notifications.EpisodeNotificationPoster
+import com.manny0730.dango.core.notifications.NotificationMediaDeepLink
+import com.manny0730.dango.core.preferences.AnimeCategoryPreference
+import com.manny0730.dango.core.preferences.AnimeSortPreference
+import com.manny0730.dango.core.preferences.ColorPalettePreference
+import com.manny0730.dango.core.preferences.MangaCategoryPreference
+import com.manny0730.dango.core.preferences.MangaSortPreference
+import com.manny0730.dango.core.preferences.NotificationScope
+import com.manny0730.dango.core.preferences.StartTabPreference
+import com.manny0730.dango.core.preferences.ThemeModePreference
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogMediaItem
+import com.manny0730.dango.data.list.DateOverride
 import com.manny0730.dango.data.list.ReconciledWatchlistItem
 import com.manny0730.dango.data.list.WATCHLIST_TAB_ORDER
 import com.manny0730.dango.data.list.WatchlistDisplayHelpers
 import com.manny0730.dango.data.list.WatchlistMode
 import com.manny0730.dango.data.list.WatchlistSortOption
+import com.manny0730.dango.data.profile.ProfileLens
+import com.manny0730.dango.data.profile.YearActivityEntry
+import com.manny0730.dango.data.profile.YearActivityMediaFilter
+import com.manny0730.dango.data.profile.YearActivityStatusFilter
+import com.manny0730.dango.data.schedule.ScheduleFilterMode
 import com.manny0730.dango.ui.auth.AuthOperationState
 import com.manny0730.dango.ui.auth.AuthUiState
 import com.manny0730.dango.ui.auth.ConnectedAccountUi
@@ -96,6 +123,15 @@ import com.manny0730.dango.ui.discover.DiscoverAddSheet
 import com.manny0730.dango.ui.discover.DiscoverScreen
 import com.manny0730.dango.ui.discover.DiscoverUiState
 import com.manny0730.dango.ui.overview.MediaOverviewScreen
+import com.manny0730.dango.ui.profile.ProfileSettingsScreen
+import com.manny0730.dango.ui.profile.ProfileSettingsUiState
+import com.manny0730.dango.ui.profile.SyncHealthMediaFilter
+import com.manny0730.dango.ui.profile.SyncHealthScreen
+import com.manny0730.dango.ui.profile.SyncHealthUiState
+import com.manny0730.dango.ui.profile.YearActivityScreen
+import com.manny0730.dango.ui.profile.YearActivityUiState
+import com.manny0730.dango.ui.schedule.ScheduleScreen
+import com.manny0730.dango.ui.schedule.ScheduleUiState
 import com.manny0730.dango.ui.theme.DangoTheme
 import com.manny0730.dango.ui.watchlist.MediaListUiState
 import com.manny0730.dango.ui.watchlist.QuickEditSheet
@@ -105,8 +141,25 @@ import com.manny0730.dango.ui.watchlist.WatchlistUiState
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 
+data class PendingMediaDeepLink(
+    val id: Long,
+    val target: NotificationMediaDeepLink,
+)
+
 @Serializable
 private data object MainShellRoute
+
+@Serializable
+private data object ProfileSettingsRoute
+
+@Serializable
+private data object SyncHealthRoute
+
+@Serializable
+private data class YearActivityRoute(
+    val year: Int,
+    val lens: String,
+)
 
 @Serializable
 private data class MediaOverviewRoute(
@@ -133,6 +186,14 @@ fun DangoAppShell(
     uiState: AuthUiState,
     watchlistUiState: WatchlistUiState,
     discoverUiState: DiscoverUiState,
+    scheduleUiState: ScheduleUiState,
+    profileSettingsUiState: ProfileSettingsUiState,
+    syncHealthUiState: SyncHealthUiState,
+    yearActivityUiState: YearActivityUiState,
+    initialStartTab: ShellTab,
+    pendingMediaDeepLink: PendingMediaDeepLink?,
+    onConsumeMediaDeepLink: (Long) -> Unit,
+    onRecordLastVisitedTab: (ShellTab) -> Unit,
     onOpenAccountSwitcher: () -> Unit,
     onDismissAccountSwitcher: () -> Unit,
     onSwitchProvider: (AuthProvider) -> Unit,
@@ -140,6 +201,36 @@ fun DangoAppShell(
     onConnectProvider: (AuthProvider) -> Unit,
     onSignOutProvider: (AuthProvider) -> Unit,
     onDismissError: () -> Unit,
+    onProfileScreenOpened: () -> Unit,
+    onProfilePullToRefresh: () -> Unit,
+    onProfileRetry: () -> Unit,
+    onProfileSelectLens: (ProfileLens) -> Unit,
+    onSyncHealthSelectMediaFilter: (SyncHealthMediaFilter) -> Unit,
+    onSyncHealthRetryPending: () -> Unit,
+    onSyncHealthUseProvider: (ReconciledWatchlistItem, AuthProvider) -> Unit,
+    onYearActivityRouteOpened: (Int, ProfileLens) -> Unit,
+    onYearActivitySelectStatusFilter: (YearActivityStatusFilter) -> Unit,
+    onYearActivitySelectMediaFilter: (YearActivityMediaFilter) -> Unit,
+    onYearActivityOpenMemory: (YearActivityEntry) -> Unit,
+    onYearActivityDismissMemory: () -> Unit,
+    onSetStartTab: (StartTabPreference) -> Unit,
+    onSetDefaultAnimeCategory: (AnimeCategoryPreference) -> Unit,
+    onSetDefaultAnimeSort: (AnimeSortPreference) -> Unit,
+    onSetDefaultMangaCategory: (MangaCategoryPreference) -> Unit,
+    onSetDefaultMangaSort: (MangaSortPreference) -> Unit,
+    onSetDefaultScheduleFilter: (ScheduleFilterMode) -> Unit,
+    onSetDefaultDiscoverKind: (MediaTypeKind) -> Unit,
+    onSetTitleLanguage: (TitleLanguagePreference) -> Unit,
+    onSetIncludeAdultContent: (Boolean) -> Unit,
+    onSetAutoCompleteOnMax: (Boolean) -> Unit,
+    onSetAutoStampDates: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
+    onSetNotificationScope: (NotificationScope) -> Unit,
+    onSetNotificationDelayMinutes: (Int) -> Unit,
+    onSetThemeMode: (ThemeModePreference) -> Unit,
+    onSetColorPalette: (ColorPalettePreference) -> Unit,
+    onForceFullSync: (String, String) -> Unit,
+    onClearImageAndBrowseCache: (String) -> Unit,
     onSelectMediaKind: (MediaTypeKind) -> Unit,
     onSelectStatus: (MediaTypeKind, UnifiedWatchStatus) -> Unit,
     onSelectAll: (MediaTypeKind) -> Unit,
@@ -152,9 +243,11 @@ fun DangoAppShell(
     onUndoTombstone: (MediaTypeKind, String) -> Unit,
     onDismissTombstone: (MediaTypeKind, String) -> Unit,
     onDismissAllTombstones: (MediaTypeKind) -> Unit,
+    onPostStatusNotice: (String, Boolean) -> Unit,
     onDismissStatusNotice: () -> Unit,
     onQuickMoveStatus: (ReconciledWatchlistItem, UnifiedWatchStatus) -> Unit,
     onOpenQuickEdit: (MediaTypeKind, String) -> Unit,
+    onOpenQuickEditItem: (ReconciledWatchlistItem) -> Unit,
     onDismissQuickEdit: (MediaTypeKind) -> Unit,
     onSaveQuickEdit: (
         item: ReconciledWatchlistItem,
@@ -163,9 +256,12 @@ fun DangoAppShell(
         progressVolumes: Int,
         scoreNormalized10: Double,
         isRewatching: Boolean,
+        startedAtOverride: DateOverride,
+        completedAtOverride: DateOverride,
     ) -> Unit,
     onDeleteEntry: (ReconciledWatchlistItem) -> Unit,
     onOpenSplitCourSheet: (MediaTypeKind, String) -> Unit,
+    onOpenSplitCourSheetItem: (ReconciledWatchlistItem) -> Unit,
     onDismissSplitCourSheet: (MediaTypeKind) -> Unit,
     onStartLinkCatalogSearch: (MediaTypeKind, AuthProvider, String) -> Unit,
     onLinkCatalogQueryChange: (MediaTypeKind, String) -> Unit,
@@ -206,22 +302,47 @@ fun DangoAppShell(
     onDiscoverCloseOverridePreview: () -> Unit,
     onDiscoverConfirmOverrideCandidate: () -> Unit,
     onDiscoverConfirmAdd: () -> Unit,
+    onScheduleActivated: () -> Unit,
+    onScheduleSelectDay: (Int) -> Unit,
+    onScheduleSelectFilter: (ScheduleFilterMode) -> Unit,
+    onSchedulePullToRefresh: () -> Unit,
+    onScheduleRetry: () -> Unit,
+    onScheduleSetNotificationsEnabled: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val isOnOverview = backStackEntry?.destination?.hasRoute(MediaOverviewRoute::class) == true
 
-    var activeShellTab by rememberSaveable { mutableStateOf(ShellTab.ANIME) }
+    var activeShellTab by rememberSaveable { mutableStateOf(initialStartTab) }
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
     val tabStateHolder = rememberSaveableStateHolder()
+
+    val alertsEnabledNotice = stringResource(R.string.schedule_alerts_enabled_notice)
+    val alertsPausedNotice = stringResource(R.string.schedule_alerts_paused_notice)
+    val alertsDeniedNotice = stringResource(R.string.schedule_alerts_denied_notice)
+    val malUnlinkedNotice = stringResource(R.string.schedule_mal_unlinked_notice)
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onScheduleSetNotificationsEnabled(true)
+            onPostStatusNotice(alertsEnabledNotice, false)
+        } else {
+            onScheduleSetNotificationsEnabled(false)
+            onPostStatusNotice(alertsDeniedNotice, true)
+        }
+    }
 
     LaunchedEffect(activeShellTab) {
         categoryDropdownExpanded = false
         when (activeShellTab) {
             ShellTab.ANIME -> onSelectMediaKind(MediaTypeKind.ANIME)
             ShellTab.MANGA -> onSelectMediaKind(MediaTypeKind.MANGA)
-            ShellTab.DISCOVER -> Unit
+            ShellTab.SCHEDULE, ShellTab.DISCOVER -> Unit
         }
     }
 
@@ -233,6 +354,42 @@ fun DangoAppShell(
         ) {
             onClearMediaOverview()
         }
+    }
+
+    LaunchedEffect(pendingMediaDeepLink?.id) {
+        val pending = pendingMediaDeepLink ?: return@LaunchedEffect
+        val target = pending.target
+        categoryDropdownExpanded = false
+        val trackedMatch = watchlistUiState.findOverviewItem(
+            kind = target.mediaTypeKind,
+            groupId = null,
+            catalogProvider = target.provider,
+            catalogMediaId = target.providerMediaId,
+            catalogIdMal = target.idMal,
+        )
+        if (trackedMatch != null) {
+            onOpenMediaOverview(trackedMatch, false)
+        } else {
+            onOpenCatalogOverviewById(
+                target.provider,
+                target.mediaTypeKind,
+                target.providerMediaId,
+                false,
+            )
+        }
+        navController.navigate(
+            MediaOverviewRoute(
+                mediaTypeKind = target.mediaTypeKind.name,
+                groupId = trackedMatch?.groupId,
+                catalogProvider = target.provider.name,
+                catalogMediaTypeKind = target.mediaTypeKind.name,
+                catalogMediaId = target.providerMediaId,
+            ),
+        ) {
+            popUpTo<MainShellRoute> { inclusive = false }
+            launchSingleTop = true
+        }
+        onConsumeMediaDeepLink(pending.id)
     }
 
     val tabs = remember {
@@ -250,6 +407,12 @@ fun DangoAppShell(
                 unselectedIcon = Icons.AutoMirrored.Outlined.MenuBook,
             ),
             TopLevelTabSpec(
+                tab = ShellTab.SCHEDULE,
+                labelRes = R.string.nav_schedule,
+                selectedIcon = Icons.Rounded.CalendarMonth,
+                unselectedIcon = Icons.Outlined.CalendarMonth,
+            ),
+            TopLevelTabSpec(
                 tab = ShellTab.DISCOVER,
                 labelRes = R.string.nav_discover,
                 selectedIcon = Icons.Rounded.Explore,
@@ -261,10 +424,17 @@ fun DangoAppShell(
     fun openOverviewForItem(item: ReconciledWatchlistItem) {
         categoryDropdownExpanded = false
         onOpenMediaOverview(item, false)
+        val primaryEntry = when (item.primaryDisplayProvider) {
+            AuthProvider.MAL -> item.malParts.firstOrNull()?.entry ?: item.anilistParts.firstOrNull()?.entry
+            AuthProvider.ANILIST -> item.anilistParts.firstOrNull()?.entry ?: item.malParts.firstOrNull()?.entry
+        }
         navController.navigate(
             MediaOverviewRoute(
                 mediaTypeKind = item.mediaTypeKind.name,
                 groupId = item.groupId,
+                catalogProvider = primaryEntry?.provider?.name,
+                catalogMediaTypeKind = primaryEntry?.mediaTypeKind?.name,
+                catalogMediaId = primaryEntry?.providerMediaId ?: -1L,
             ),
         ) {
             launchSingleTop = true
@@ -346,8 +516,9 @@ fun DangoAppShell(
             },
             popExitTransition = { ExitTransition.None },
         ) {
-            BackHandler(enabled = activeShellTab != ShellTab.ANIME) {
-                activeShellTab = ShellTab.ANIME
+            BackHandler(enabled = activeShellTab != initialStartTab) {
+                activeShellTab = initialStartTab
+                onRecordLastVisitedTab(initialStartTab)
             }
 
             val watchlistMode = uiState.watchlistMode
@@ -379,10 +550,61 @@ fun DangoAppShell(
                                 )
                             },
                             actions = {
+                                if (activeShellTab == ShellTab.SCHEDULE) {
+                                    val alertsOn = scheduleUiState.notificationsEnabled
+                                    val bellCd = stringResource(
+                                        if (alertsOn) {
+                                            R.string.schedule_alerts_enabled_cd
+                                        } else {
+                                            R.string.schedule_alerts_disabled_cd
+                                        },
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (alertsOn) {
+                                                onScheduleSetNotificationsEnabled(false)
+                                                onPostStatusNotice(alertsPausedNotice, false)
+                                            } else if (
+                                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                !EpisodeNotificationPoster.hasNotificationPermission(context)
+                                            ) {
+                                                notificationPermissionLauncher.launch(
+                                                    Manifest.permission.POST_NOTIFICATIONS,
+                                                )
+                                            } else {
+                                                onScheduleSetNotificationsEnabled(true)
+                                                onPostStatusNotice(alertsEnabledNotice, false)
+                                            }
+                                        },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (alertsOn) {
+                                                Icons.Rounded.NotificationsActive
+                                            } else {
+                                                Icons.Outlined.Notifications
+                                            },
+                                            contentDescription = bellCd,
+                                            tint = if (alertsOn) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
                                 if (watchlistMode != null) {
                                     DangoModeIndicator(
                                         mode = watchlistMode,
                                         onClick = {
+                                            categoryDropdownExpanded = false
+                                            navController.navigate(ProfileSettingsRoute) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onLongClick = {
                                             categoryDropdownExpanded = false
                                             onOpenAccountSwitcher()
                                         },
@@ -407,6 +629,7 @@ fun DangoAppShell(
                         onSelectTab = { selected ->
                             categoryDropdownExpanded = false
                             activeShellTab = selected
+                            onRecordLastVisitedTab(selected)
                         },
                     )
                 },
@@ -501,6 +724,38 @@ fun DangoAppShell(
                                     },
                                 )
 
+                                ShellTab.SCHEDULE -> ScheduleScreen(
+                                    uiState = scheduleUiState,
+                                    statusNotice = watchlistUiState.statusNotice,
+                                    onDismissStatusNotice = onDismissStatusNotice,
+                                    onActivated = onScheduleActivated,
+                                    onSelectDay = onScheduleSelectDay,
+                                    onSelectFilter = onScheduleSelectFilter,
+                                    onPullToRefresh = onSchedulePullToRefresh,
+                                    onRetry = onScheduleRetry,
+                                    onOpenEntryOverview = { entry ->
+                                        val catalogItem = entry.raw.toCatalogMediaItem(watchlistMode)
+                                        openOverviewForCatalogItem(catalogItem)
+                                    },
+                                    onEntryActionClick = { entry ->
+                                        val catalogItem = entry.raw.toCatalogMediaItem(watchlistMode)
+                                        val tracked = watchlistUiState.findItemForCatalogMedia(catalogItem)
+                                        when {
+                                            tracked != null -> onOpenQuickEdit(
+                                                tracked.mediaTypeKind,
+                                                tracked.groupId,
+                                            )
+
+                                            watchlistMode == WatchlistMode.MAL_ONLY &&
+                                                entry.raw.idMal == null -> {
+                                                onPostStatusNotice(malUnlinkedNotice, true)
+                                            }
+
+                                            else -> onDiscoverOpenAddSheet(catalogItem)
+                                        }
+                                    },
+                                )
+
                                 ShellTab.DISCOVER -> DiscoverScreen(
                                     uiState = discoverUiState,
                                     statusNotice = watchlistUiState.statusNotice,
@@ -527,6 +782,192 @@ fun DangoAppShell(
                     }
                 }
             }
+        }
+
+        composable<ProfileSettingsRoute>(
+            enterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+            exitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popEnterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popExitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+        ) {
+            ProfileSettingsScreen(
+                authUiState = uiState,
+                profileUiState = profileSettingsUiState,
+                statusNotice = watchlistUiState.statusNotice,
+                onDismissStatusNotice = onDismissStatusNotice,
+                onPostStatusNotice = onPostStatusNotice,
+                onNavigateBack = { navController.popBackStack() },
+                onScreenOpened = onProfileScreenOpened,
+                onPullToRefresh = onProfilePullToRefresh,
+                onRetryProfile = onProfileRetry,
+                onSelectLens = onProfileSelectLens,
+                onOpenSyncHealth = {
+                    navController.navigate(SyncHealthRoute) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenYearActivity = { year, lens ->
+                    onYearActivityRouteOpened(year, lens)
+                    navController.navigate(
+                        YearActivityRoute(year = year, lens = lens.name),
+                    ) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenFavoriteOverview = ::openOverviewForCatalogItem,
+                onSwitchProvider = onSwitchProvider,
+                onToggleMergedMode = onToggleMergedMode,
+                onConnectProvider = onConnectProvider,
+                onSignOutProvider = onSignOutProvider,
+                onSetStartTab = onSetStartTab,
+                onSetDefaultAnimeCategory = onSetDefaultAnimeCategory,
+                onSetDefaultAnimeSort = onSetDefaultAnimeSort,
+                onSetDefaultMangaCategory = onSetDefaultMangaCategory,
+                onSetDefaultMangaSort = onSetDefaultMangaSort,
+                onSetDefaultScheduleFilter = onSetDefaultScheduleFilter,
+                onSetDefaultDiscoverKind = onSetDefaultDiscoverKind,
+                onSetTitleLanguage = onSetTitleLanguage,
+                onSetIncludeAdultContent = onSetIncludeAdultContent,
+                onSetAutoCompleteOnMax = onSetAutoCompleteOnMax,
+                onSetAutoStampDates = onSetAutoStampDates,
+                onSetHapticsEnabled = onSetHapticsEnabled,
+                onSetNotificationsEnabled = onScheduleSetNotificationsEnabled,
+                onSetNotificationScope = onSetNotificationScope,
+                onSetNotificationDelayMinutes = onSetNotificationDelayMinutes,
+                onSetThemeMode = onSetThemeMode,
+                onSetColorPalette = onSetColorPalette,
+                onForceFullSync = onForceFullSync,
+                onClearImageAndBrowseCache = onClearImageAndBrowseCache,
+            )
+        }
+
+        composable<SyncHealthRoute>(
+            enterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+            exitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popEnterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popExitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+        ) {
+            SyncHealthScreen(
+                uiState = syncHealthUiState,
+                statusNotice = watchlistUiState.statusNotice,
+                onDismissStatusNotice = onDismissStatusNotice,
+                onNavigateBack = { navController.popBackStack() },
+                onSelectMediaFilter = onSyncHealthSelectMediaFilter,
+                onRetryPendingSync = onSyncHealthRetryPending,
+                onUseProvider = onSyncHealthUseProvider,
+                onOpenQuickEdit = onOpenQuickEditItem,
+                onOpenSplitCourSheet = onOpenSplitCourSheetItem,
+                onOpenOverview = ::openOverviewForItem,
+            )
+        }
+
+        composable<YearActivityRoute>(
+            enterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+            exitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popEnterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> -(fullWidth * MAIN_SHELL_PARALLAX_FRACTION).roundToInt() }
+            },
+            popExitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(
+                        durationMillis = OVERVIEW_TRANSITION_MS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                ) { fullWidth -> fullWidth }
+            },
+        ) { entry ->
+            val route = entry.toRoute<YearActivityRoute>()
+            val lens = runCatching { ProfileLens.valueOf(route.lens) }
+                .getOrDefault(ProfileLens.MERGED)
+            LaunchedEffect(route.year, lens) {
+                onYearActivityRouteOpened(route.year, lens)
+            }
+            YearActivityScreen(
+                uiState = yearActivityUiState,
+                statusNotice = watchlistUiState.statusNotice,
+                onDismissStatusNotice = onDismissStatusNotice,
+                onNavigateBack = { navController.popBackStack() },
+                onSelectStatusFilter = onYearActivitySelectStatusFilter,
+                onSelectMediaFilter = onYearActivitySelectMediaFilter,
+                onOpenMemory = onYearActivityOpenMemory,
+                onDismissMemory = onYearActivityDismissMemory,
+                onOpenOverview = ::openOverviewForItem,
+            )
         }
 
         composable<MediaOverviewRoute>(
@@ -638,6 +1079,7 @@ fun DangoAppShell(
                         }
                     },
                     onRequestAddToList = onDiscoverOpenAddSheet,
+                    titleLanguage = watchlistUiState.titleLanguage,
                 )
             }
         }
@@ -675,22 +1117,32 @@ fun DangoAppShell(
             onCloseOverridePreview = onDiscoverCloseOverridePreview,
             onConfirmOverrideCandidate = onDiscoverConfirmOverrideCandidate,
             onConfirmAdd = onDiscoverConfirmAdd,
+            titleLanguage = discoverUiState.titleLanguage,
         )
     }
 
-    // Hoisted QuickEdit and Sync & link sheets so both Watchlist and Media Overview invoke them seamlessly.
+    // Hoisted QuickEdit and Sync & link sheets so Watchlist, Media Overview, and Sync Health
+    // invoke them seamlessly regardless of whether Watchlist is currently in single-provider mode.
     for (kind in MediaTypeKind.entries) {
         val listState = watchlistUiState.stateFor(kind)
         val quickEditItem = listState.quickEditItem
         val activeMode = listState.mode
         if (quickEditItem != null && activeMode != null) {
+            val effectiveQuickEditMode = if (
+                quickEditItem.isLinkedAcrossProviders || listState.quickEditDraft?.fallbackItem != null
+            ) {
+                WatchlistMode.MERGED
+            } else {
+                activeMode
+            }
             QuickEditSheet(
                 item = quickEditItem,
-                mode = activeMode,
+                mode = effectiveQuickEditMode,
                 aniListScoreFormat = listState.aniListScoreFormat,
                 draft = listState.quickEditDraft,
+                autoStampDates = watchlistUiState.autoStampDates,
                 onDismiss = { onDismissQuickEdit(kind) },
-                onSave = { status, progress, progressVolumes, score, isRewatching ->
+                onSave = { status, progress, progressVolumes, score, isRewatching, startedAtOverride, completedAtOverride ->
                     onSaveQuickEdit(
                         quickEditItem,
                         status,
@@ -698,18 +1150,27 @@ fun DangoAppShell(
                         progressVolumes,
                         score,
                         isRewatching,
+                        startedAtOverride,
+                        completedAtOverride,
                     )
                 },
                 onDelete = { onDeleteEntry(quickEditItem) },
-                onOpenLinkSettings = { onOpenSplitCourSheet(kind, quickEditItem.groupId) },
+                onOpenLinkSettings = { onOpenSplitCourSheetItem(quickEditItem) },
             )
         }
 
         val splitCourItem = listState.splitCourItem
         if (splitCourItem != null) {
+            val effectiveSplitCourMode = if (
+                splitCourItem.isLinkedAcrossProviders || listState.splitCourFallbackItem != null
+            ) {
+                WatchlistMode.MERGED
+            } else {
+                listState.mode
+            }
             SplitCourLinkSheet(
                 item = splitCourItem,
-                mode = listState.mode,
+                mode = effectiveSplitCourMode,
                 malCandidates = listState.malCandidateEntries,
                 anilistCandidates = listState.anilistCandidateEntries,
                 linkSearchState = listState.linkCatalogSearch,
@@ -734,6 +1195,7 @@ fun DangoAppShell(
                     )
                 },
                 onResetManualLink = { onResetManualLink(kind, splitCourItem.groupId) },
+                titleLanguage = watchlistUiState.titleLanguage,
             )
         }
     }
@@ -752,6 +1214,14 @@ private fun ShellTopBarTitleWithDropdown(
     if (activeTab == ShellTab.DISCOVER) {
         Text(
             text = stringResource(R.string.nav_discover),
+            style = MaterialTheme.typography.headlineSmall,
+            maxLines = 1,
+        )
+        return
+    }
+    if (activeTab == ShellTab.SCHEDULE) {
+        Text(
+            text = stringResource(R.string.schedule_title),
             style = MaterialTheme.typography.headlineSmall,
             maxLines = 1,
         )
@@ -1039,6 +1509,16 @@ private fun DangoAppShellPreview() {
             discoverUiState = DiscoverUiState(
                 mode = WatchlistMode.MERGED,
             ),
+            scheduleUiState = ScheduleUiState(
+                mode = WatchlistMode.MERGED,
+            ),
+            profileSettingsUiState = ProfileSettingsUiState(),
+            syncHealthUiState = SyncHealthUiState(),
+            yearActivityUiState = YearActivityUiState(),
+            initialStartTab = ShellTab.ANIME,
+            pendingMediaDeepLink = null,
+            onConsumeMediaDeepLink = {},
+            onRecordLastVisitedTab = {},
             onOpenAccountSwitcher = {},
             onDismissAccountSwitcher = {},
             onSwitchProvider = {},
@@ -1046,6 +1526,36 @@ private fun DangoAppShellPreview() {
             onConnectProvider = {},
             onSignOutProvider = {},
             onDismissError = {},
+            onProfileScreenOpened = {},
+            onProfilePullToRefresh = {},
+            onProfileRetry = {},
+            onProfileSelectLens = {},
+            onSyncHealthSelectMediaFilter = {},
+            onSyncHealthRetryPending = {},
+            onSyncHealthUseProvider = { _, _ -> },
+            onYearActivityRouteOpened = { _, _ -> },
+            onYearActivitySelectStatusFilter = {},
+            onYearActivitySelectMediaFilter = {},
+            onYearActivityOpenMemory = {},
+            onYearActivityDismissMemory = {},
+            onSetStartTab = {},
+            onSetDefaultAnimeCategory = {},
+            onSetDefaultAnimeSort = {},
+            onSetDefaultMangaCategory = {},
+            onSetDefaultMangaSort = {},
+            onSetDefaultScheduleFilter = {},
+            onSetDefaultDiscoverKind = {},
+            onSetTitleLanguage = {},
+            onSetIncludeAdultContent = {},
+            onSetAutoCompleteOnMax = {},
+            onSetAutoStampDates = {},
+            onSetHapticsEnabled = {},
+            onSetNotificationScope = {},
+            onSetNotificationDelayMinutes = {},
+            onSetThemeMode = {},
+            onSetColorPalette = {},
+            onForceFullSync = { _, _ -> },
+            onClearImageAndBrowseCache = {},
             onSelectMediaKind = {},
             onSelectStatus = { _, _ -> },
             onSelectAll = {},
@@ -1058,13 +1568,16 @@ private fun DangoAppShellPreview() {
             onUndoTombstone = { _, _ -> },
             onDismissTombstone = { _, _ -> },
             onDismissAllTombstones = {},
+            onPostStatusNotice = { _, _ -> },
             onDismissStatusNotice = {},
             onQuickMoveStatus = { _, _ -> },
             onOpenQuickEdit = { _, _ -> },
+            onOpenQuickEditItem = {},
             onDismissQuickEdit = {},
-            onSaveQuickEdit = { _, _, _, _, _, _ -> },
+            onSaveQuickEdit = { _, _, _, _, _, _, _, _ -> },
             onDeleteEntry = {},
             onOpenSplitCourSheet = { _, _ -> },
+            onOpenSplitCourSheetItem = {},
             onDismissSplitCourSheet = {},
             onStartLinkCatalogSearch = { _, _, _ -> },
             onLinkCatalogQueryChange = { _, _ -> },
@@ -1099,6 +1612,12 @@ private fun DangoAppShellPreview() {
             onDiscoverCloseOverridePreview = {},
             onDiscoverConfirmOverrideCandidate = {},
             onDiscoverConfirmAdd = {},
+            onScheduleActivated = {},
+            onScheduleSelectDay = {},
+            onScheduleSelectFilter = {},
+            onSchedulePullToRefresh = {},
+            onScheduleRetry = {},
+            onScheduleSetNotificationsEnabled = {},
         )
     }
 }

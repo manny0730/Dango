@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.InMemoryUserPreferencesStore
+import com.manny0730.dango.core.preferences.UserPreferencesStore
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.core.security.StoredSessions
 import com.manny0730.dango.data.auth.AuthRepository
@@ -39,6 +41,7 @@ class DiscoverViewModel(
     private val authRepository: AuthRepository,
     private val watchlistRepository: WatchlistRepository,
     private val catalogSearchRepository: CatalogSearchRepository,
+    private val userPreferencesStore: UserPreferencesStore = InMemoryUserPreferencesStore(),
     private val searchDebounceMillis: Long = DEFAULT_SEARCH_DEBOUNCE_MILLIS,
 ) : ViewModel() {
 
@@ -54,8 +57,71 @@ class DiscoverViewModel(
     private var overrideSearchJob: Job? = null
     private var overridePreviewJob: Job? = null
     private var discoverActivated: Boolean = false
+    private var userChangedMediaKind: Boolean = false
+    private var lastObservedIncludeAdult: Boolean? = null
 
     init {
+        viewModelScope.launch {
+            val loaded = userPreferencesStore.awaitLoaded()
+            lastObservedIncludeAdult = loaded.includeAdultContent
+            _uiState.update { current ->
+                current.copy(
+                    selectedMediaKind = if (userChangedMediaKind) {
+                        current.selectedMediaKind
+                    } else {
+                        loaded.defaultDiscoverKind
+                    },
+                    titleLanguage = loaded.titleLanguage,
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            userPreferencesStore.preferences
+                .map { it.titleLanguage }
+                .distinctUntilChanged()
+                .collect { titleLanguage ->
+                    _uiState.update { it.copy(titleLanguage = titleLanguage) }
+                }
+        }
+
+        viewModelScope.launch {
+            userPreferencesStore.preferences
+                .map { it.includeAdultContent }
+                .distinctUntilChanged()
+                .collect { includeAdult ->
+                    val previous = lastObservedIncludeAdult
+                    if (previous != null && previous != includeAdult) {
+                        lastObservedIncludeAdult = includeAdult
+                        catalogSearchRepository.clearDiscoverBrowseCache()
+                        _uiState.update { current ->
+                            current.copy(
+                                anime = current.anime.copy(loadedForProvider = null),
+                                manga = current.manga.copy(loadedForProvider = null),
+                            )
+                        }
+                        val mode = _uiState.value.mode
+                        if (discoverActivated && mode != null) {
+                            val activeKind = _uiState.value.selectedMediaKind
+                            fetchBrowse(
+                                mode = mode,
+                                kind = activeKind,
+                                forceRefresh = true,
+                                userInitiated = false,
+                            )
+                            val activeQuery = _uiState.value.stateFor(activeKind).searchQuery
+                            if (activeQuery.trim().isNotEmpty()) {
+                                scheduleSearch(
+                                    kind = activeKind,
+                                    query = activeQuery,
+                                    debounceMillis = 0L,
+                                )
+                            }
+                        }
+                    }
+                }
+        }
+
         viewModelScope.launch {
             authRepository.sessions
                 .map(::resolveMode)
@@ -80,6 +146,7 @@ class DiscoverViewModel(
     }
 
     fun onSelectMediaKind(kind: MediaTypeKind) {
+        userChangedMediaKind = true
         _uiState.update { it.copy(selectedMediaKind = kind) }
         val mode = _uiState.value.mode ?: return
         if (discoverActivated) {
@@ -262,9 +329,10 @@ class DiscoverViewModel(
 
     fun onStartOverrideSearch(provider: AuthProvider) {
         val sheet = _uiState.value.addSheet as? DiscoverAddSheetState.MergedVerify ?: return
+        val lang = _uiState.value.titleLanguage
         val seedTitle = when (provider) {
-            AuthProvider.MAL -> sheet.anilistItem?.primaryTitle ?: sheet.malItem?.primaryTitle.orEmpty()
-            AuthProvider.ANILIST -> sheet.malItem?.primaryTitle ?: sheet.anilistItem?.primaryTitle.orEmpty()
+            AuthProvider.MAL -> sheet.anilistItem?.resolveTitle(lang) ?: sheet.malItem?.resolveTitle(lang).orEmpty()
+            AuthProvider.ANILIST -> sheet.malItem?.resolveTitle(lang) ?: sheet.anilistItem?.resolveTitle(lang).orEmpty()
         }
         _uiState.update { current ->
             val active = current.addSheet as? DiscoverAddSheetState.MergedVerify ?: return@update current
@@ -562,7 +630,11 @@ class DiscoverViewModel(
             )
         }
 
-        val cached = catalogSearchRepository.getCachedDiscoverBrowseFeed(newMode, tab.mediaTypeKind)
+        val cached = catalogSearchRepository.getCachedDiscoverBrowseFeed(
+            mode = newMode,
+            mediaTypeKind = tab.mediaTypeKind,
+            includeAdultContent = userPreferencesStore.preferences.value.includeAdultContent,
+        )
         val rawShelves = cached?.shelves.orEmpty()
         return tab.copy(
             rawBrowseShelves = rawShelves,
@@ -645,7 +717,11 @@ class DiscoverViewModel(
         if (tab.loadedForProvider == provider && tab.rawBrowseShelves.isNotEmpty()) {
             return
         }
-        val cached = catalogSearchRepository.getCachedDiscoverBrowseFeed(mode, kind)
+        val cached = catalogSearchRepository.getCachedDiscoverBrowseFeed(
+            mode = mode,
+            mediaTypeKind = kind,
+            includeAdultContent = userPreferencesStore.preferences.value.includeAdultContent,
+        )
         if (cached != null) {
             updateTabState(kind) { current ->
                 current.copy(
@@ -1038,6 +1114,7 @@ class DiscoverViewModel(
             authRepository: AuthRepository,
             watchlistRepository: WatchlistRepository,
             catalogSearchRepository: CatalogSearchRepository,
+            userPreferencesStore: UserPreferencesStore = InMemoryUserPreferencesStore(),
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1045,6 +1122,7 @@ class DiscoverViewModel(
                     authRepository = authRepository,
                     watchlistRepository = watchlistRepository,
                     catalogSearchRepository = catalogSearchRepository,
+                    userPreferencesStore = userPreferencesStore,
                 ) as T
             }
         }

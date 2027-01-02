@@ -150,10 +150,11 @@ internal fun AccountSwitcherSheetContent(
 }
 
 @Composable
-private fun MergedModeRow(
+internal fun MergedModeRow(
     enabled: Boolean,
     isBusy: Boolean,
     onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = { onToggle(!enabled) },
@@ -169,7 +170,7 @@ private fun MergedModeRow(
         } else {
             null
         },
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp),
     ) {
@@ -203,7 +204,7 @@ private fun MergedModeRow(
 }
 
 @Composable
-private fun ProviderAccountRow(
+internal fun ProviderAccountRow(
     provider: AuthProvider,
     account: ConnectedAccountUi?,
     isSelected: Boolean,
@@ -211,6 +212,7 @@ private fun ProviderAccountRow(
     onSelect: () -> Unit,
     onConnect: () -> Unit,
     onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.surfaceContainerHigh
@@ -229,7 +231,7 @@ private fun ProviderAccountRow(
         shape = MaterialTheme.shapes.medium,
         color = containerColor,
         border = border,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp),
     ) {

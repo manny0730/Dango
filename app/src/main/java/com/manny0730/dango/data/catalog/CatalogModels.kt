@@ -4,6 +4,8 @@ import androidx.compose.runtime.Immutable
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
+import com.manny0730.dango.core.preferences.TitleResolver
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.list.ListNormalizer
 
@@ -34,22 +36,32 @@ data class CatalogMediaItem(
     val nextAiringAtEpochSec: Long? = null,
 ) {
     val primaryTitle: String
-        get() = titleEnglish?.takeIf { it.isNotBlank() } ?: titleRomaji
+        get() = resolveTitle(TitleLanguagePreference.ENGLISH)
+
+    fun resolveTitle(preference: TitleLanguagePreference): String =
+        TitleResolver.resolve(
+            titleEnglish = titleEnglish,
+            titleRomaji = titleRomaji,
+            titleNative = titleNative,
+            preference = preference,
+            fallback = "#$providerMediaId",
+        )
 
     /**
      * Secondary display title shown beneath [primaryTitle] when it differs, so Japanese Romaji
      * vs. localized English titles are immediately distinguishable.
      */
     val alternativeTitle: String?
-        get() {
-            val primary = primaryTitle.trim()
-            return when {
-                titleRomaji.isNotBlank() && !titleRomaji.trim().equals(primary, ignoreCase = true) -> titleRomaji
-                !titleEnglish.isNullOrBlank() && !titleEnglish.trim().equals(primary, ignoreCase = true) -> titleEnglish
-                !titleNative.isNullOrBlank() && !titleNative.trim().equals(primary, ignoreCase = true) -> titleNative
-                else -> null
-            }
-        }
+        get() = resolveAlternativeTitle(TitleLanguagePreference.ENGLISH)
+
+    fun resolveAlternativeTitle(preference: TitleLanguagePreference): String? =
+        TitleResolver.resolveAlternative(
+            titleEnglish = titleEnglish,
+            titleRomaji = titleRomaji,
+            titleNative = titleNative,
+            preference = preference,
+            resolvedPrimary = resolveTitle(preference),
+        )
 }
 
 @Immutable
@@ -80,18 +92,28 @@ data class MediaOverviewDetail(
     val nextAiringAtEpochSec: Long? = null,
 ) {
     val primaryTitle: String
-        get() = titleEnglish?.takeIf { it.isNotBlank() } ?: titleRomaji
+        get() = resolveTitle(TitleLanguagePreference.ENGLISH)
+
+    fun resolveTitle(preference: TitleLanguagePreference): String =
+        TitleResolver.resolve(
+            titleEnglish = titleEnglish,
+            titleRomaji = titleRomaji,
+            titleNative = titleNative,
+            preference = preference,
+            fallback = "#$providerMediaId",
+        )
 
     val alternativeTitle: String?
-        get() {
-            val primary = primaryTitle.trim()
-            return when {
-                titleRomaji.isNotBlank() && !titleRomaji.trim().equals(primary, ignoreCase = true) -> titleRomaji
-                !titleEnglish.isNullOrBlank() && !titleEnglish.trim().equals(primary, ignoreCase = true) -> titleEnglish
-                !titleNative.isNullOrBlank() && !titleNative.trim().equals(primary, ignoreCase = true) -> titleNative
-                else -> null
-            }
-        }
+        get() = resolveAlternativeTitle(TitleLanguagePreference.ENGLISH)
+
+    fun resolveAlternativeTitle(preference: TitleLanguagePreference): String? =
+        TitleResolver.resolveAlternative(
+            titleEnglish = titleEnglish,
+            titleRomaji = titleRomaji,
+            titleNative = titleNative,
+            preference = preference,
+            resolvedPrimary = resolveTitle(preference),
+        )
 }
 
 sealed interface CatalogSearchResult {
@@ -113,7 +135,11 @@ sealed interface MediaDetailResult {
 enum class DiscoverShelfKind {
     CURRENT_SEASON,
     TRENDING_NOW,
+    TOP_10_AIRING,
+    TOP_10_UPCOMING,
+    JUST_ADDED,
     POPULAR_RELEASING,
+    TOP_10_RATED,
     TOP_AIRING,
     POPULAR_MANGA,
     TOP_RANKED,
@@ -124,6 +150,7 @@ data class DiscoverShelf(
     val kind: DiscoverShelfKind,
     val items: List<CatalogMediaItem>,
     val seasonWindow: MediaSeasonWindow? = null,
+    val showRankBadges: Boolean = false,
 )
 
 @Immutable
@@ -256,6 +283,23 @@ object CatalogDtoMapper {
             userListStatus = normalizedStatus,
             userProgress = myStatus?.numChaptersRead,
         )
+    }
+
+    /**
+     * Filters out incomplete `ID_DESC` stub records (blank titles or missing/placeholder cover art)
+     * before [fromAniListMedia] synthesizes fallback `#id` titles.
+     */
+    fun isValidJustAddedCandidate(media: AniListCatalogMediaDto): Boolean {
+        val hasTitle = !media.title?.romaji.isNullOrBlank() ||
+            !media.title?.english.isNullOrBlank() ||
+            !media.title?.native.isNullOrBlank()
+        if (!hasTitle) return false
+
+        val coverUrl = media.coverImage?.extraLarge?.trim()?.takeIf { it.isNotEmpty() }
+            ?: media.coverImage?.large?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return false
+
+        return !coverUrl.endsWith("/default.jpg", ignoreCase = true)
     }
 
     fun fromAniListMedia(

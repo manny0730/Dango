@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.catalog.DiscoverShelf
@@ -145,6 +146,7 @@ data class DiscoverUiState(
     val anime: DiscoverMediaTabState = DiscoverMediaTabState(mediaTypeKind = MediaTypeKind.ANIME),
     val manga: DiscoverMediaTabState = DiscoverMediaTabState(mediaTypeKind = MediaTypeKind.MANGA),
     val addSheet: DiscoverAddSheetState? = null,
+    val titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val activeTabState: DiscoverMediaTabState
         get() = stateFor(selectedMediaKind)

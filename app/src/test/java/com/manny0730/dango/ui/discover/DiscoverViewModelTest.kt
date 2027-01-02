@@ -21,11 +21,17 @@ import com.manny0730.dango.data.auth.MalTokenResponseDto
 import com.manny0730.dango.data.auth.MalUserApi
 import com.manny0730.dango.data.auth.MalUserDto
 import com.manny0730.dango.data.auth.PendingOAuthStore
+import com.manny0730.dango.data.catalog.AniListAiringScheduleResponseDto
 import com.manny0730.dango.data.catalog.AniListCatalogApi
+import com.manny0730.dango.data.catalog.AniListCatalogCoverImageDto
 import com.manny0730.dango.data.catalog.AniListCatalogMediaDto
 import com.manny0730.dango.data.catalog.AniListCatalogPageDto
 import com.manny0730.dango.data.catalog.AniListCatalogSearchDataDto
 import com.manny0730.dango.data.catalog.AniListCatalogSearchResponseDto
+import com.manny0730.dango.data.catalog.AniListDiscoverAnimeBatchDataDto
+import com.manny0730.dango.data.catalog.AniListDiscoverAnimeBatchResponseDto
+import com.manny0730.dango.data.catalog.AniListDiscoverMangaBatchDataDto
+import com.manny0730.dango.data.catalog.AniListDiscoverMangaBatchResponseDto
 import com.manny0730.dango.data.catalog.AniListMediaDetailResponseDto
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.catalog.CatalogSearchRepository
@@ -101,26 +107,26 @@ class DiscoverViewModelTest {
         env.viewModel.onDiscoverTabActivated()
         advanceUntilIdle()
 
-        assertEquals(2, env.aniListCatalogCalls)
-        assertEquals(2, env.viewModel.uiState.value.anime.browseShelves.size)
+        assertEquals(1, env.aniListCatalogCalls)
+        assertEquals(5, env.viewModel.uiState.value.anime.browseShelves.size)
 
-        // Switching to Manga fetches Manga shelves once.
+        // Switching to Manga fetches all 4 Manga shelves in 1 single batched call.
         env.viewModel.onSelectMediaKind(MediaTypeKind.MANGA)
         advanceUntilIdle()
-        assertEquals(4, env.aniListCatalogCalls)
-        assertEquals(2, env.viewModel.uiState.value.manga.browseShelves.size)
+        assertEquals(2, env.aniListCatalogCalls)
+        assertEquals(4, env.viewModel.uiState.value.manga.browseShelves.size)
 
         // Switching back to Anime hits cache with zero extra calls.
         env.viewModel.onSelectMediaKind(MediaTypeKind.ANIME)
         advanceUntilIdle()
-        assertEquals(4, env.aniListCatalogCalls)
+        assertEquals(2, env.aniListCatalogCalls)
 
         // Switching from MERGED to ANILIST_ONLY shares AniList cache (zero extra calls).
         env.sessionStore.setMergedMode(false)
         env.sessionStore.setActiveProvider(AuthProvider.ANILIST)
         advanceUntilIdle()
-        assertEquals(4, env.aniListCatalogCalls)
-        assertEquals(2, env.viewModel.uiState.value.anime.browseShelves.size)
+        assertEquals(2, env.aniListCatalogCalls)
+        assertEquals(5, env.viewModel.uiState.value.anime.browseShelves.size)
     }
 
     @Test
@@ -270,6 +276,8 @@ class DiscoverViewModelTest {
                     isRewatching: Boolean?,
                     score: Int?,
                     numWatchedEpisodes: Int?,
+                    startDate: String?,
+                    finishDate: String?,
                 ) = MalListStatusDto(status = status ?: "plan_to_watch")
 
                 override suspend fun deleteListStatus(authorization: String, animeId: Long) = Response.success(Unit)
@@ -283,6 +291,8 @@ class DiscoverViewModelTest {
                     score: Int?,
                     numChaptersRead: Int?,
                     numVolumesRead: Int?,
+                    startDate: String?,
+                    finishDate: String?,
                 ) = MalMangaListStatusDto(status = status ?: "plan_to_read")
 
                 override suspend fun deleteMangaListStatus(authorization: String, mangaId: Long) = Response.success(Unit)
@@ -390,27 +400,64 @@ class DiscoverViewModelTest {
                 ): MalMangaRankingResponseDto = MalMangaRankingResponseDto()
             },
             aniListCatalogApi = object : AniListCatalogApi {
+                private val samplePage = AniListCatalogPageDto(
+                    media = listOf(
+                        AniListCatalogMediaDto(
+                            id = 154587L,
+                            idMal = 52991L,
+                            title = AniListTitleDto(romaji = "Sousou no Frieren"),
+                            coverImage = AniListCatalogCoverImageDto(large = "https://anilist.co/frieren.jpg"),
+                            episodes = 28,
+                            format = "TV",
+                        ),
+                    ),
+                )
+
                 override suspend fun searchMedia(
                     authorization: String?,
                     request: GraphQlVariablesRequest,
                 ): AniListCatalogSearchResponseDto {
                     alCatalogCalls++
                     return AniListCatalogSearchResponseDto(
-                        data = AniListCatalogSearchDataDto(
-                            page = AniListCatalogPageDto(
-                                media = listOf(
-                                    AniListCatalogMediaDto(
-                                        id = 154587L,
-                                        idMal = 52991L,
-                                        title = AniListTitleDto(romaji = "Sousou no Frieren"),
-                                        episodes = 28,
-                                        format = "TV",
-                                    ),
-                                ),
-                            ),
+                        data = AniListCatalogSearchDataDto(page = samplePage),
+                    )
+                }
+
+                override suspend fun getDiscoverAnimeBatch(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListDiscoverAnimeBatchResponseDto {
+                    alCatalogCalls++
+                    return AniListDiscoverAnimeBatchResponseDto(
+                        data = AniListDiscoverAnimeBatchDataDto(
+                            currentSeason = samplePage,
+                            trending = samplePage,
+                            topAiring = samplePage,
+                            topUpcoming = samplePage,
+                            justAdded = samplePage,
                         ),
                     )
                 }
+
+                override suspend fun getDiscoverMangaBatch(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListDiscoverMangaBatchResponseDto {
+                    alCatalogCalls++
+                    return AniListDiscoverMangaBatchResponseDto(
+                        data = AniListDiscoverMangaBatchDataDto(
+                            trending = samplePage,
+                            popularReleasing = samplePage,
+                            topRated = samplePage,
+                            justAdded = samplePage,
+                        ),
+                    )
+                }
+
+                override suspend fun queryAiringSchedules(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListAiringScheduleResponseDto = AniListAiringScheduleResponseDto()
 
                 override suspend fun getMediaDetail(
                     authorization: String?,
@@ -478,6 +525,8 @@ class DiscoverViewModelTest {
             entriesFlow.map { list -> list.filter { it.mediaTypeKind == mediaTypeKind } }
 
         override suspend fun getAllEntries() = entriesFlow.value
+        override suspend fun getEntriesByMediaType(mediaTypeKind: MediaTypeKind) =
+            entriesFlow.value.filter { it.mediaTypeKind == mediaTypeKind }
         override suspend fun getEntriesForProvider(provider: AuthProvider, mediaTypeKind: MediaTypeKind) =
             entriesFlow.value.filter { it.provider == provider && it.mediaTypeKind == mediaTypeKind }
 

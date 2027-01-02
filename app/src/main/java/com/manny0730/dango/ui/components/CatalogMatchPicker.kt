@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogDtoMapper
 import com.manny0730.dango.data.catalog.CatalogMediaItem
@@ -66,6 +67,7 @@ fun CatalogSearchPanel(
     onRetry: () -> Unit,
     onSelectCandidate: (CatalogMediaItem) -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -131,6 +133,7 @@ fun CatalogSearchPanel(
                     CatalogCandidateRow(
                         candidate = candidate,
                         unitLower = unitLower,
+                        titleLanguage = titleLanguage,
                         onClick = { onSelectCandidate(candidate) },
                     )
                 }
@@ -145,7 +148,14 @@ fun CatalogCandidateRow(
     unitLower: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
+    val displayTitle = remember(candidate, titleLanguage) {
+        candidate.resolveTitle(titleLanguage)
+    }
+    val altTitle = remember(candidate, titleLanguage) {
+        candidate.resolveAlternativeTitle(titleLanguage)
+    }
     val formatLabel = remember(candidate.mediaFormat, candidate.mediaTypeKind) {
         WatchlistDisplayHelpers.formatMediaTypeLabel(candidate.mediaFormat, candidate.mediaTypeKind)
     }
@@ -178,7 +188,7 @@ fun CatalogCandidateRow(
         ) {
             AnimePosterThumbnail(
                 coverUrl = candidate.coverUrl,
-                title = candidate.primaryTitle,
+                title = displayTitle,
                 modifier = Modifier
                     .width(34.dp)
                     .aspectRatio(2f / 3f),
@@ -192,7 +202,7 @@ fun CatalogCandidateRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = candidate.primaryTitle,
+                        text = displayTitle,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -208,7 +218,6 @@ fun CatalogCandidateRow(
                         )
                     }
                 }
-                val altTitle = candidate.alternativeTitle
                 if (altTitle != null) {
                     Text(
                         text = altTitle,
@@ -247,7 +256,16 @@ fun MatchVerificationPreviewContent(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     statusLineOverride: String? = null,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
+    val displayTitle = remember(candidate, enrichedDetail, titleLanguage) {
+        enrichedDetail?.resolveTitle(titleLanguage)?.takeIf { it.isNotBlank() }
+            ?: candidate.resolveTitle(titleLanguage)
+    }
+    val altTitle = remember(candidate, enrichedDetail, titleLanguage) {
+        enrichedDetail?.resolveAlternativeTitle(titleLanguage)
+            ?: candidate.resolveAlternativeTitle(titleLanguage)
+    }
     val isManga = candidate.mediaTypeKind == MediaTypeKind.MANGA
     val unitLower = if (isManga) "ch" else "ep"
     val providerName = providerDisplayName(candidate.provider)
@@ -327,7 +345,7 @@ fun MatchVerificationPreviewContent(
         ) {
             AnimePosterThumbnail(
                 coverUrl = effectiveCover,
-                title = candidate.primaryTitle,
+                title = displayTitle,
                 modifier = Modifier
                     .width(88.dp)
                     .aspectRatio(2f / 3f),
@@ -338,14 +356,13 @@ fun MatchVerificationPreviewContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = candidate.primaryTitle,
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                val altTitle = candidate.alternativeTitle
                 if (altTitle != null) {
                     Text(
                         text = altTitle,

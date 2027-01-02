@@ -55,6 +55,16 @@ interface AniListListApi {
                     score
                     progress
                     updatedAt
+                    startedAt {
+                      year
+                      month
+                      day
+                    }
+                    completedAt {
+                      year
+                      month
+                      day
+                    }
                     media {
                       id
                       idMal
@@ -101,6 +111,16 @@ interface AniListListApi {
                     progress
                     progressVolumes
                     updatedAt
+                    startedAt {
+                      year
+                      month
+                      day
+                    }
+                    completedAt {
+                      year
+                      month
+                      day
+                    }
                     media {
                       id
                       idMal
@@ -125,14 +145,24 @@ interface AniListListApi {
         """
 
         const val SAVE_MEDIA_LIST_ENTRY_MUTATION = """
-            mutation (${'$'}mediaId: Int, ${'$'}status: MediaListStatus, ${'$'}score: Float, ${'$'}progress: Int, ${'$'}progressVolumes: Int) {
-              SaveMediaListEntry(mediaId: ${'$'}mediaId, status: ${'$'}status, score: ${'$'}score, progress: ${'$'}progress, progressVolumes: ${'$'}progressVolumes) {
+            mutation (${'$'}mediaId: Int, ${'$'}status: MediaListStatus, ${'$'}score: Float, ${'$'}progress: Int, ${'$'}progressVolumes: Int, ${'$'}startedAt: FuzzyDateInput, ${'$'}completedAt: FuzzyDateInput) {
+              SaveMediaListEntry(mediaId: ${'$'}mediaId, status: ${'$'}status, score: ${'$'}score, progress: ${'$'}progress, progressVolumes: ${'$'}progressVolumes, startedAt: ${'$'}startedAt, completedAt: ${'$'}completedAt) {
                 id
                 status
                 score
                 progress
                 progressVolumes
                 updatedAt
+                startedAt {
+                  year
+                  month
+                  day
+                }
+                completedAt {
+                  year
+                  month
+                  day
+                }
               }
             }
         """

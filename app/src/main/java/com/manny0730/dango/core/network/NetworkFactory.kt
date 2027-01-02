@@ -8,6 +8,8 @@ import com.manny0730.dango.data.catalog.AniListCatalogApi
 import com.manny0730.dango.data.catalog.MalCatalogApi
 import com.manny0730.dango.data.list.AniListListApi
 import com.manny0730.dango.data.list.MalListApi
+import com.manny0730.dango.data.profile.AniListProfileApi
+import com.manny0730.dango.data.profile.MalProfileApi
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -88,6 +90,12 @@ object NetworkFactory {
 
     fun createAniListCatalogApi(okHttpClient: OkHttpClient): AniListCatalogApi =
         createRetrofit(ANILIST_GRAPHQL_BASE_URL, okHttpClient).create(AniListCatalogApi::class.java)
+
+    fun createMalProfileApi(okHttpClient: OkHttpClient): MalProfileApi =
+        createRetrofit(MAL_API_BASE_URL, okHttpClient).create(MalProfileApi::class.java)
+
+    fun createAniListProfileApi(okHttpClient: OkHttpClient): AniListProfileApi =
+        createRetrofit(ANILIST_GRAPHQL_BASE_URL, okHttpClient).create(AniListProfileApi::class.java)
 
     private fun createRetrofit(baseUrl: String, okHttpClient: OkHttpClient): Retrofit {
         val jsonMediaType = "application/json; charset=UTF-8".toMediaType()

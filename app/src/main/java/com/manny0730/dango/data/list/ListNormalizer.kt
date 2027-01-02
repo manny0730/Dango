@@ -205,6 +205,8 @@ object ListNormalizer {
             updatedAtEpochSec = parseMalUpdatedAtEpochSec(item.listStatus.updatedAt),
             nextAiringEpisode = null,
             nextAiringAtEpochSec = null,
+            startedAtIso = WatchDateRules.normalizeMalDateIso(item.listStatus.startDate),
+            completedAtIso = WatchDateRules.normalizeMalDateIso(item.listStatus.finishDate),
         )
     }
 
@@ -242,6 +244,8 @@ object ListNormalizer {
             updatedAtEpochSec = parseMalUpdatedAtEpochSec(item.listStatus.updatedAt),
             nextAiringEpisode = null,
             nextAiringAtEpochSec = null,
+            startedAtIso = WatchDateRules.normalizeMalDateIso(item.listStatus.startDate),
+            completedAtIso = WatchDateRules.normalizeMalDateIso(item.listStatus.finishDate),
         )
     }
 
@@ -341,6 +345,16 @@ object ListNormalizer {
             updatedAtEpochSec = entry.updatedAt.coerceAtLeast(0L),
             nextAiringEpisode = nextAiring?.episode?.takeIf { it > 0 },
             nextAiringAtEpochSec = nextAiring?.airingAt?.takeIf { it > 0L },
+            startedAtIso = WatchDateRules.fromAniListFuzzyDate(
+                year = entry.startedAt?.year,
+                month = entry.startedAt?.month,
+                day = entry.startedAt?.day,
+            ),
+            completedAtIso = WatchDateRules.fromAniListFuzzyDate(
+                year = entry.completedAt?.year,
+                month = entry.completedAt?.month,
+                day = entry.completedAt?.day,
+            ),
         )
     }
 

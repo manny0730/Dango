@@ -73,6 +73,8 @@ data class MalListStatusDto(
     @SerialName("num_episodes_watched") val numEpisodesWatched: Int = 0,
     @SerialName("is_rewatching") val isRewatching: Boolean = false,
     @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("start_date") val startDate: String? = null,
+    @SerialName("finish_date") val finishDate: String? = null,
 )
 
 @Serializable
@@ -83,6 +85,8 @@ data class MalMangaListStatusDto(
     @SerialName("num_chapters_read") val numChaptersRead: Int = 0,
     @SerialName("is_rereading") val isRereading: Boolean = false,
     @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("start_date") val startDate: String? = null,
+    @SerialName("finish_date") val finishDate: String? = null,
 )
 
 @Serializable

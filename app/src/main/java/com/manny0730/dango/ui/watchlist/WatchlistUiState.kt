@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.catalog.MediaOverviewDetail
@@ -108,6 +109,9 @@ data class QuickEditDraft(
     val initialStatus: UnifiedWatchStatus? = null,
     val initialProgress: Int? = null,
     val initialIsRewatching: Boolean? = null,
+    val initialStartedAtIso: String? = null,
+    val initialCompletedAtIso: String? = null,
+    val fallbackItem: ReconciledWatchlistItem? = null,
 )
 
 @Immutable
@@ -135,6 +139,7 @@ data class MediaListUiState(
     val tombstones: List<ListTombstoneUi> = emptyList(),
     val quickEditDraft: QuickEditDraft? = null,
     val splitCourGroupId: String? = null,
+    val splitCourFallbackItem: ReconciledWatchlistItem? = null,
     val malCandidateEntries: List<ProviderAnimeEntryEntity> = emptyList(),
     val anilistCandidateEntries: List<ProviderAnimeEntryEntity> = emptyList(),
     val linkCatalogSearch: LinkCatalogSearchUiState = LinkCatalogSearchUiState(),
@@ -160,10 +165,14 @@ data class MediaListUiState(
         get() = quickEditDraft?.groupId
 
     val quickEditItem: ReconciledWatchlistItem?
-        get() = quickEditDraft?.groupId?.let { id -> allItems.firstOrNull { it.groupId == id } }
+        get() = quickEditDraft?.let { draft ->
+            allItems.firstOrNull { it.groupId == draft.groupId } ?: draft.fallbackItem
+        }
 
     val splitCourItem: ReconciledWatchlistItem?
-        get() = splitCourGroupId?.let { id -> allItems.firstOrNull { it.groupId == id } }
+        get() = splitCourGroupId?.let { id ->
+            allItems.firstOrNull { it.groupId == id } ?: splitCourFallbackItem
+        }
 
     fun countForStatus(status: UnifiedWatchStatus): Int =
         allItems.count { it.effectiveStatus == status }
@@ -209,6 +218,8 @@ data class WatchlistUiState(
     val manga: MediaListUiState = MediaListUiState(mediaTypeKind = MediaTypeKind.MANGA),
     val overview: MediaOverviewUiState = MediaOverviewUiState(),
     val statusNotice: TransientStatusNotice? = null,
+    val titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
+    val autoStampDates: Boolean = true,
 ) {
     fun stateFor(kind: MediaTypeKind): MediaListUiState = when (kind) {
         MediaTypeKind.ANIME -> anime

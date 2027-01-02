@@ -1,5 +1,6 @@
 package com.manny0730.dango.data.list
 
+import com.manny0730.dango.core.database.DatePatchMode
 import com.manny0730.dango.core.database.MediaLinkMapEntity
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.PendingMutationEntity
@@ -9,18 +10,23 @@ import com.manny0730.dango.core.database.UnifiedWatchStatus
 import com.manny0730.dango.core.database.WatchlistDao
 import com.manny0730.dango.core.network.NetworkFactory
 import com.manny0730.dango.core.network.RateLimitException
+import com.manny0730.dango.core.preferences.InMemoryUserPreferencesStore
+import com.manny0730.dango.core.preferences.UserPreferencesStore
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.core.security.SessionStore
 import com.manny0730.dango.data.auth.AuthRepository
 import com.manny0730.dango.data.auth.MissingMalSessionException
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import java.io.IOException
+import java.time.Clock
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -35,8 +41,12 @@ class WatchlistRepository(
     private val authRepository: AuthRepository,
     private val malListApi: MalListApi,
     private val aniListListApi: AniListListApi,
+    private val userPreferencesStore: UserPreferencesStore = InMemoryUserPreferencesStore(),
     private val json: Json = NetworkFactory.sharedJson,
-    private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val clockMillis: () -> Long = { clock.millis() },
+    private val todayIsoProvider: () -> String = { LocalDate.now(clock).toString() },
+    private val onAnimeWatchlistChanged: suspend () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
@@ -48,13 +58,15 @@ class WatchlistRepository(
             watchlistDao.observeEntriesByMediaType(mediaTypeKind),
             watchlistDao.observeLinkMapsByMediaType(mediaTypeKind),
             watchlistDao.observePendingMutationsByMediaType(mediaTypeKind),
-        ) { entries, links, pending ->
+            userPreferencesStore.preferences.map { it.titleLanguage }.distinctUntilChanged(),
+        ) { entries, links, pending, titleLanguage ->
             WatchlistReconciler.reconcile(
                 mode = mode,
                 entries = entries,
                 linkMaps = links,
                 pendingMutations = pending,
                 mediaTypeKind = mediaTypeKind,
+                titleLanguage = titleLanguage,
             )
         }.flowOn(computeDispatcher)
 
@@ -118,7 +130,7 @@ class WatchlistRepository(
             }
         }
 
-        when {
+        val syncOutcome = when {
             failed.isEmpty() -> SyncOutcome.Success
             succeeded.isNotEmpty() -> SyncOutcome.PartialFailure(
                 succeededProviders = succeeded,
@@ -134,6 +146,10 @@ class WatchlistRepository(
             authExpiredProvider != null -> SyncOutcome.AuthExpired(authExpiredProvider)
             else -> SyncOutcome.NetworkError(failedProviders = failed)
         }
+        if (mediaTypeKind == MediaTypeKind.ANIME && succeeded.isNotEmpty()) {
+            notifyAnimeWatchlistChangedSafe()
+        }
+        syncOutcome
     }
 
     suspend fun flushPendingMutations(): FlushOutcome = withContext(ioDispatcher) {
@@ -274,6 +290,8 @@ class WatchlistRepository(
         isRewatching: Boolean,
         progressVolumes: Int = item.effectiveProgressVolumes,
         undoDescription: String = item.displayTitle,
+        startedAtOverride: DateOverride = DateOverride.Auto,
+        completedAtOverride: DateOverride = DateOverride.Auto,
     ): Pair<MutationUndoSnapshot, MutationDispatchResult> = withContext(ioDispatcher) {
         val (snapshot, plans) = applyOptimisticEntryUpdate(
             item = item,
@@ -283,6 +301,8 @@ class WatchlistRepository(
             isRewatching = isRewatching,
             progressVolumes = progressVolumes,
             undoDescription = undoDescription,
+            startedAtOverride = startedAtOverride,
+            completedAtOverride = completedAtOverride,
         )
         if (plans.isEmpty()) {
             return@withContext snapshot to MutationDispatchResult.Synced
@@ -303,7 +323,10 @@ class WatchlistRepository(
         isRewatching: Boolean,
         progressVolumes: Int = item.effectiveProgressVolumes,
         undoDescription: String = item.displayTitle,
+        startedAtOverride: DateOverride = DateOverride.Auto,
+        completedAtOverride: DateOverride = DateOverride.Auto,
     ): Pair<MutationUndoSnapshot, List<PartMutationPlan>> = withContext(ioDispatcher) {
+        val autoStampDates = userPreferencesStore.awaitLoaded().autoStampDates
         val plans = SplitCourRouter.planGroupUpdate(
             item = item,
             targetProgress = progress,
@@ -311,6 +334,10 @@ class WatchlistRepository(
             targetScoreNormalized10 = scoreNormalized10,
             targetIsRewatching = isRewatching,
             targetProgressVolumes = progressVolumes,
+            todayIso = todayIsoProvider(),
+            startedAtOverride = startedAtOverride,
+            completedAtOverride = completedAtOverride,
+            autoStampDates = autoStampDates,
         )
 
         val previousEntries = plans.mapNotNull { plan ->
@@ -350,11 +377,16 @@ class WatchlistRepository(
                 scoreRaw = scoreRaw,
                 scoreNormalized10 = plan.targetScoreNormalized10,
                 isRewatching = plan.targetIsRewatching,
+                startedAtIso = plan.targetStartedAtIso,
+                completedAtIso = plan.targetCompletedAtIso,
                 updatedAtEpochSec = nowSec,
             )
         }
         if (optimisticEntries.isNotEmpty()) {
             watchlistDao.upsertEntries(optimisticEntries)
+            if (item.mediaTypeKind == MediaTypeKind.ANIME) {
+                notifyAnimeWatchlistChangedSafe()
+            }
         }
 
         snapshot to plans
@@ -382,8 +414,24 @@ class WatchlistRepository(
         if (snapshot.previousEntries.isEmpty()) {
             return@withContext emptyList()
         }
+        val currentByKey = snapshot.previousEntries.associate { prev ->
+            Triple(prev.provider, prev.mediaTypeKind, prev.providerMediaId) to watchlistDao.getEntry(
+                provider = prev.provider,
+                mediaTypeKind = prev.mediaTypeKind,
+                providerMediaId = prev.providerMediaId,
+            )
+        }
         watchlistDao.upsertEntries(snapshot.previousEntries)
+        if (snapshot.previousEntries.any { it.mediaTypeKind == MediaTypeKind.ANIME }) {
+            notifyAnimeWatchlistChangedSafe()
+        }
         snapshot.previousEntries.map { entry ->
+            val current = currentByKey[Triple(entry.provider, entry.mediaTypeKind, entry.providerMediaId)]
+            val undoDates = WatchDateRules.resolveForUndo(
+                currentEntry = current,
+                previousEntry = entry,
+                wasDelete = snapshot.wasDelete,
+            )
             PartMutationPlan(
                 provider = entry.provider,
                 mediaTypeKind = entry.mediaTypeKind,
@@ -393,6 +441,10 @@ class WatchlistRepository(
                 targetProgressVolumes = entry.progressVolumes,
                 targetScoreNormalized10 = entry.scoreNormalized10,
                 targetIsRewatching = entry.isRewatching,
+                targetStartedAtIso = undoDates.startedAtIso,
+                startedAtMode = undoDates.startedAtMode,
+                targetCompletedAtIso = undoDates.completedAtIso,
+                completedAtMode = undoDates.completedAtMode,
             )
         }
     }
@@ -430,6 +482,9 @@ class WatchlistRepository(
         )
         for (entry in previousEntries) {
             watchlistDao.deleteEntry(entry.provider, entry.mediaTypeKind, entry.providerMediaId)
+        }
+        if (previousEntries.isNotEmpty() && item.mediaTypeKind == MediaTypeKind.ANIME) {
+            notifyAnimeWatchlistChangedSafe()
         }
         snapshot
     }
@@ -607,6 +662,7 @@ class WatchlistRepository(
         val alExistingSummary = summarizeEntriesForPairing(existingAlEntries)
 
         val scoreFormat = currentAniListScoreFormat()
+        val autoStampDates = userPreferencesStore.awaitLoaded().autoStampDates
         val nowSec = clockMillis() / 1000L
         val newEntriesToUpsert = ArrayList<ProviderAnimeEntryEntity>()
         val additionPlans = ArrayList<PartMutationPlan>()
@@ -656,6 +712,14 @@ class WatchlistRepository(
                         format = scoreFormat,
                     )
                 }
+                val resolvedDates = WatchDateRules.resolveForNewEntry(
+                    initialStatus = initialStatus,
+                    todayIso = todayIsoProvider(),
+                    isRewatching = initialRewatching,
+                    inheritedStartedAt = if (isSingleOneToOneLink) pairedOppositeSummary?.startedAtIso else null,
+                    inheritedCompletedAt = if (isSingleOneToOneLink) pairedOppositeSummary?.completedAtIso else null,
+                    autoStampDates = autoStampDates,
+                )
 
                 newEntriesToUpsert += ProviderAnimeEntryEntity(
                     provider = provider,
@@ -681,6 +745,8 @@ class WatchlistRepository(
                     updatedAtEpochSec = nowSec,
                     nextAiringEpisode = null,
                     nextAiringAtEpochSec = null,
+                    startedAtIso = resolvedDates.startedAtIso,
+                    completedAtIso = resolvedDates.completedAtIso,
                 )
 
                 additionPlans += PartMutationPlan(
@@ -692,6 +758,10 @@ class WatchlistRepository(
                     targetProgressVolumes = initialVolumes,
                     targetScoreNormalized10 = initialScore10,
                     targetIsRewatching = initialRewatching,
+                    targetStartedAtIso = resolvedDates.startedAtIso,
+                    startedAtMode = resolvedDates.startedAtMode,
+                    targetCompletedAtIso = resolvedDates.completedAtIso,
+                    completedAtMode = resolvedDates.completedAtMode,
                 )
             }
         }
@@ -711,6 +781,9 @@ class WatchlistRepository(
 
         if (newEntriesToUpsert.isNotEmpty()) {
             watchlistDao.upsertEntries(newEntriesToUpsert)
+            if (mediaTypeKind == MediaTypeKind.ANIME) {
+                notifyAnimeWatchlistChangedSafe()
+            }
         }
 
         val groupId = "manual:${mediaTypeKind.name}:${UUID.randomUUID()}"
@@ -781,6 +854,8 @@ class WatchlistRepository(
         val progressVolumes: Int,
         val scoreNormalized10: Double,
         val isRewatching: Boolean,
+        val startedAtIso: String?,
+        val completedAtIso: String?,
     )
 
     private fun summarizeEntriesForPairing(
@@ -795,6 +870,8 @@ class WatchlistRepository(
                 progressVolumes = single.progressVolumes,
                 scoreNormalized10 = single.scoreNormalized10,
                 isRewatching = single.isRewatching,
+                startedAtIso = single.startedAtIso,
+                completedAtIso = single.completedAtIso,
             )
         }
         val statuses = entries.map { it.userStatus }
@@ -812,6 +889,8 @@ class WatchlistRepository(
             progressVolumes = entries.sumOf { it.progressVolumes.coerceAtLeast(0) },
             scoreNormalized10 = entries.lastOrNull { it.scoreNormalized10 > 0.0 }?.scoreNormalized10 ?: 0.0,
             isRewatching = entries.any { it.isRewatching },
+            startedAtIso = entries.firstNotNullOfOrNull { it.startedAtIso },
+            completedAtIso = entries.lastOrNull { it.completedAtIso != null }?.completedAtIso,
         )
     }
 
@@ -861,6 +940,7 @@ class WatchlistRepository(
         }
 
         val scoreFormat = currentAniListScoreFormat()
+        val autoStampDates = userPreferencesStore.awaitLoaded().autoStampDates
         val nowSec = clockMillis() / 1000L
         val newEntriesToUpsert = ArrayList<ProviderAnimeEntryEntity>(2)
         val plansToDispatch = ArrayList<PartMutationPlan>(2)
@@ -884,6 +964,12 @@ class WatchlistRepository(
             } else {
                 0
             }
+            val resolvedDates = WatchDateRules.resolveForNewEntry(
+                initialStatus = initialStatus,
+                todayIso = todayIsoProvider(),
+                isRewatching = false,
+                autoStampDates = autoStampDates,
+            )
 
             newEntriesToUpsert += ProviderAnimeEntryEntity(
                 provider = item.provider,
@@ -909,6 +995,8 @@ class WatchlistRepository(
                 updatedAtEpochSec = nowSec,
                 nextAiringEpisode = if (mediaTypeKind == MediaTypeKind.ANIME) item.nextAiringEpisode else null,
                 nextAiringAtEpochSec = if (mediaTypeKind == MediaTypeKind.ANIME) item.nextAiringAtEpochSec else null,
+                startedAtIso = resolvedDates.startedAtIso,
+                completedAtIso = resolvedDates.completedAtIso,
             )
 
             plansToDispatch += PartMutationPlan(
@@ -920,6 +1008,10 @@ class WatchlistRepository(
                 targetProgressVolumes = targetVolumes,
                 targetScoreNormalized10 = 0.0,
                 targetIsRewatching = false,
+                targetStartedAtIso = resolvedDates.startedAtIso,
+                startedAtMode = resolvedDates.startedAtMode,
+                targetCompletedAtIso = resolvedDates.completedAtIso,
+                completedAtMode = resolvedDates.completedAtMode,
             )
         }
 
@@ -928,6 +1020,9 @@ class WatchlistRepository(
 
         if (newEntriesToUpsert.isNotEmpty()) {
             watchlistDao.upsertEntries(newEntriesToUpsert)
+            if (mediaTypeKind == MediaTypeKind.ANIME) {
+                notifyAnimeWatchlistChangedSafe()
+            }
         }
 
         if (validMal != null && validAl != null) {
@@ -1014,6 +1109,10 @@ class WatchlistRepository(
                 scoreNormalized10 = plan.targetScoreNormalized10,
                 scoreRaw = scoreRaw,
                 isRewatching = plan.targetIsRewatching,
+                startedAtIso = plan.targetStartedAtIso,
+                startedAtMode = plan.startedAtMode,
+                completedAtIso = plan.targetCompletedAtIso,
+                completedAtMode = plan.completedAtMode,
             )
 
             when (
@@ -1268,7 +1367,15 @@ class WatchlistRepository(
                     mediaTypeKind = mediaTypeKind,
                 )
                 val malScore = ListNormalizer.normalized10ToMalInt(payload.scoreNormalized10)
-                val updatedAtRaw = when (mediaTypeKind) {
+                val malStartDate = payload.startedAtIso
+                    ?.takeIf { payload.startedAtMode == DatePatchMode.SET }
+                    ?.let(WatchDateRules::normalizeMalDateIso)
+                val malFinishDate = payload.completedAtIso
+                    ?.takeIf { payload.completedAtMode == DatePatchMode.SET }
+                    ?.let(WatchDateRules::normalizeMalDateIso)
+                val hasDateFields = malStartDate != null || malFinishDate != null
+
+                suspend fun dispatchMalPatch(includeDates: Boolean): String? = when (mediaTypeKind) {
                     MediaTypeKind.ANIME -> executeWithMalAuthRetry { authorization ->
                         malListApi.updateListStatus(
                             authorization = authorization,
@@ -1277,6 +1384,8 @@ class WatchlistRepository(
                             isRewatching = malRepeating,
                             score = malScore,
                             numWatchedEpisodes = payload.progress,
+                            startDate = if (includeDates) malStartDate else null,
+                            finishDate = if (includeDates) malFinishDate else null,
                         )
                     }.updatedAt
 
@@ -1289,8 +1398,22 @@ class WatchlistRepository(
                             score = malScore,
                             numChaptersRead = payload.progress,
                             numVolumesRead = payload.progressVolumes,
+                            startDate = if (includeDates) malStartDate else null,
+                            finishDate = if (includeDates) malFinishDate else null,
                         )
                     }.updatedAt
+                }
+
+                val updatedAtRaw = try {
+                    dispatchMalPatch(includeDates = true)
+                } catch (http: HttpException) {
+                    if (http.code() == 400 && hasDateFields) {
+                        // Defensive 1-shot retry omitting date fields so progress/status never fail
+                        // on MAL HTTP 400, while preserving the dates locally in Room.
+                        dispatchMalPatch(includeDates = false)
+                    } else {
+                        throw http
+                    }
                 }
                 val updatedSec = ListNormalizer.parseMalUpdatedAtEpochSec(updatedAtRaw)
                     .takeIf { it > 0L }
@@ -1360,6 +1483,14 @@ class WatchlistRepository(
                         normalized10 = payload.scoreNormalized10,
                         format = format,
                     )
+                    val startedAtJson = WatchDateRules.toAniListFuzzyDateJson(
+                        isoDate = payload.startedAtIso,
+                        mode = payload.startedAtMode,
+                    )
+                    val completedAtJson = WatchDateRules.toAniListFuzzyDateJson(
+                        isoDate = payload.completedAtIso,
+                        mode = payload.completedAtMode,
+                    )
                     val request = GraphQlVariablesRequest(
                         query = AniListListApi.SAVE_MEDIA_LIST_ENTRY_MUTATION,
                         variables = buildJsonObject {
@@ -1369,6 +1500,12 @@ class WatchlistRepository(
                             put("progress", payload.progress)
                             if (mediaTypeKind == MediaTypeKind.MANGA) {
                                 put("progressVolumes", payload.progressVolumes)
+                            }
+                            if (startedAtJson != null) {
+                                put("startedAt", startedAtJson)
+                            }
+                            if (completedAtJson != null) {
+                                put("completedAt", completedAtJson)
                             }
                         },
                     )
@@ -1465,6 +1602,10 @@ class WatchlistRepository(
                 nextRetryAfterMillis = nextRetryMillis,
             ),
         )
+    }
+
+    private suspend fun notifyAnimeWatchlistChangedSafe() {
+        runCatching { onAnimeWatchlistChanged() }
     }
 
     private suspend fun currentAniListScoreFormat(): AniListScoreFormat =

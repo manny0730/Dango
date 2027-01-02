@@ -5,6 +5,7 @@ import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.PendingMutationEntity
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 
 object WatchlistReconciler {
@@ -15,6 +16,7 @@ object WatchlistReconciler {
         linkMaps: List<MediaLinkMapEntity>,
         pendingMutations: List<PendingMutationEntity>,
         mediaTypeKind: MediaTypeKind = MediaTypeKind.ANIME,
+        titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
     ): List<ReconciledWatchlistItem> {
         val scopedEntries = entries.filter { it.mediaTypeKind == mediaTypeKind }
         val scopedLinks = linkMaps.filter { it.mediaTypeKind == mediaTypeKind }
@@ -29,6 +31,7 @@ object WatchlistReconciler {
                 mediaTypeKind = mediaTypeKind,
                 entries = scopedEntries,
                 pendingKeys = pendingKeys,
+                titleLanguage = titleLanguage,
             )
 
             WatchlistMode.ANILIST_ONLY -> reconcileSingleProvider(
@@ -36,6 +39,7 @@ object WatchlistReconciler {
                 mediaTypeKind = mediaTypeKind,
                 entries = scopedEntries,
                 pendingKeys = pendingKeys,
+                titleLanguage = titleLanguage,
             )
 
             WatchlistMode.MERGED -> reconcileMerged(
@@ -43,6 +47,7 @@ object WatchlistReconciler {
                 entries = scopedEntries,
                 linkMaps = scopedLinks,
                 pendingKeys = pendingKeys,
+                titleLanguage = titleLanguage,
             )
         }
     }
@@ -52,6 +57,7 @@ object WatchlistReconciler {
         mediaTypeKind: MediaTypeKind,
         entries: List<ProviderAnimeEntryEntity>,
         pendingKeys: Set<Pair<AuthProvider, Long>>,
+        titleLanguage: TitleLanguagePreference,
     ): List<ReconciledWatchlistItem> = entries
         .asSequence()
         .filter { it.provider == provider }
@@ -60,7 +66,7 @@ object WatchlistReconciler {
             ReconciledWatchlistItem(
                 groupId = "single:${mediaTypeKind.name}:${provider.name}:${entry.providerMediaId}",
                 mediaTypeKind = mediaTypeKind,
-                displayTitle = entry.preferredTitle,
+                displayTitle = entry.resolveTitle(titleLanguage),
                 searchTitles = collectSearchTitles(listOf(part)),
                 coverUrl = entry.coverUrl,
                 mediaFormat = entry.mediaType,
@@ -71,6 +77,8 @@ object WatchlistReconciler {
                 effectiveTotalVolumes = entry.totalVolumes,
                 effectiveScoreNormalized10 = entry.scoreNormalized10,
                 effectiveIsRewatching = entry.isRewatching,
+                effectiveStartedAtIso = entry.startedAtIso,
+                effectiveCompletedAtIso = entry.completedAtIso,
                 updatedAtEpochSec = entry.updatedAtEpochSec,
                 nextAiringEpisode = entry.nextAiringEpisode,
                 nextAiringAtEpochSec = entry.nextAiringAtEpochSec,
@@ -92,6 +100,7 @@ object WatchlistReconciler {
         entries: List<ProviderAnimeEntryEntity>,
         linkMaps: List<MediaLinkMapEntity>,
         pendingKeys: Set<Pair<AuthProvider, Long>>,
+        titleLanguage: TitleLanguagePreference,
     ): List<ReconciledWatchlistItem> {
         val entriesByKey = entries.associateBy { it.provider to it.providerMediaId }
         val consumedKeys = HashSet<Pair<AuthProvider, Long>>()
@@ -145,6 +154,7 @@ object WatchlistReconciler {
                     isManualOverride = true,
                     isExplicitlyUnlinked = isExplicitlyUnlinked,
                     pendingKeys = pendingKeys,
+                    titleLanguage = titleLanguage,
                 ),
             )
         }
@@ -174,6 +184,7 @@ object WatchlistReconciler {
                         isManualOverride = false,
                         isExplicitlyUnlinked = false,
                         pendingKeys = pendingKeys,
+                        titleLanguage = titleLanguage,
                     ),
                 )
             } else {
@@ -187,6 +198,7 @@ object WatchlistReconciler {
                         isManualOverride = false,
                         isExplicitlyUnlinked = false,
                         pendingKeys = pendingKeys,
+                        titleLanguage = titleLanguage,
                     ),
                 )
             }
@@ -205,6 +217,7 @@ object WatchlistReconciler {
                     isManualOverride = false,
                     isExplicitlyUnlinked = false,
                     pendingKeys = pendingKeys,
+                    titleLanguage = titleLanguage,
                 ),
             )
         }
@@ -221,9 +234,10 @@ object WatchlistReconciler {
         isManualOverride: Boolean,
         isExplicitlyUnlinked: Boolean,
         pendingKeys: Set<Pair<AuthProvider, Long>>,
+        titleLanguage: TitleLanguagePreference,
     ): ReconciledWatchlistItem {
-        val malSummary = if (malParts.isNotEmpty()) summarizeChain(malParts) else null
-        val alSummary = if (anilistParts.isNotEmpty()) summarizeChain(anilistParts) else null
+        val malSummary = if (malParts.isNotEmpty()) summarizeChain(malParts, titleLanguage) else null
+        val alSummary = if (anilistParts.isNotEmpty()) summarizeChain(anilistParts, titleLanguage) else null
 
         val primaryProvider = when {
             preferredDisplayProvider == AuthProvider.MAL && malSummary != null -> AuthProvider.MAL
@@ -251,29 +265,16 @@ object WatchlistReconciler {
         val secondarySummary = if (primaryProvider == AuthProvider.MAL) alSummary else malSummary
 
         val mismatch = if (malSummary != null && alSummary != null) {
-            val episodeMismatch = malSummary.totalEpisodes != null &&
-                alSummary.totalEpisodes != null &&
-                malSummary.totalEpisodes != alSummary.totalEpisodes
-            val progressDivergence = malSummary.progress != alSummary.progress
-            val statusDivergence = malSummary.status != alSummary.status ||
-                malSummary.isRewatching != alSummary.isRewatching
-            if (episodeMismatch || progressDivergence || statusDivergence) {
-                MismatchInfo(
-                    hasEpisodeCountMismatch = episodeMismatch,
-                    malTotalEpisodes = malSummary.totalEpisodes,
-                    anilistTotalEpisodes = alSummary.totalEpisodes,
-                    hasProgressDivergence = progressDivergence,
-                    hasStatusDivergence = statusDivergence,
-                    malProgress = malSummary.progress,
-                    anilistProgress = alSummary.progress,
-                    malStatus = malSummary.status,
-                    anilistStatus = alSummary.status,
-                    malIsRewatching = malSummary.isRewatching,
-                    anilistIsRewatching = alSummary.isRewatching,
-                )
-            } else {
-                null
-            }
+            SyncMismatchDetector.computeMismatchInfo(
+                malTotalEpisodes = malSummary.totalEpisodes,
+                anilistTotalEpisodes = alSummary.totalEpisodes,
+                malProgress = malSummary.progress,
+                anilistProgress = alSummary.progress,
+                malStatus = malSummary.status,
+                anilistStatus = alSummary.status,
+                malIsRewatching = malSummary.isRewatching,
+                anilistIsRewatching = alSummary.isRewatching,
+            )
         } else {
             null
         }
@@ -320,6 +321,8 @@ object WatchlistReconciler {
             effectiveTotalVolumes = effectiveTotalVolumes,
             effectiveScoreNormalized10 = effectiveScore,
             effectiveIsRewatching = primarySummary.isRewatching,
+            effectiveStartedAtIso = primarySummary.startedAtIso ?: secondarySummary?.startedAtIso,
+            effectiveCompletedAtIso = primarySummary.completedAtIso ?: secondarySummary?.completedAtIso,
             updatedAtEpochSec = maxOf(
                 malSummary?.updatedAtEpochSec ?: 0L,
                 alSummary?.updatedAtEpochSec ?: 0L,
@@ -348,17 +351,22 @@ object WatchlistReconciler {
         val totalVolumes: Int?,
         val scoreNormalized10: Double,
         val isRewatching: Boolean,
+        val startedAtIso: String?,
+        val completedAtIso: String?,
         val updatedAtEpochSec: Long,
         val nextAiringEpisode: Int?,
         val nextAiringAtEpochSec: Long?,
     )
 
-    private fun summarizeChain(parts: List<LinkedProviderPart>): ChainSummary {
+    private fun summarizeChain(
+        parts: List<LinkedProviderPart>,
+        titleLanguage: TitleLanguagePreference,
+    ): ChainSummary {
         val ordered = parts.sortedBy { it.sequenceOrder }
         val first = ordered.first().entry
         if (ordered.size == 1) {
             return ChainSummary(
-                title = first.preferredTitle,
+                title = first.resolveTitle(titleLanguage),
                 coverUrl = first.coverUrl,
                 mediaFormat = first.mediaType,
                 status = first.userStatus,
@@ -368,6 +376,8 @@ object WatchlistReconciler {
                 totalVolumes = first.totalVolumes,
                 scoreNormalized10 = first.scoreNormalized10,
                 isRewatching = first.isRewatching,
+                startedAtIso = first.startedAtIso,
+                completedAtIso = first.completedAtIso,
                 updatedAtEpochSec = first.updatedAtEpochSec,
                 nextAiringEpisode = first.nextAiringEpisode,
                 nextAiringAtEpochSec = first.nextAiringAtEpochSec,
@@ -422,7 +432,7 @@ object WatchlistReconciler {
         }
 
         return ChainSummary(
-            title = first.preferredTitle,
+            title = first.resolveTitle(titleLanguage),
             coverUrl = first.coverUrl ?: ordered.firstNotNullOfOrNull { it.entry.coverUrl },
             mediaFormat = first.mediaType ?: ordered.firstNotNullOfOrNull { it.entry.mediaType },
             status = effectiveStatus,
@@ -432,6 +442,8 @@ object WatchlistReconciler {
             totalVolumes = totalVolumes,
             scoreNormalized10 = effectiveScore,
             isRewatching = isRewatching,
+            startedAtIso = ordered.firstNotNullOfOrNull { it.entry.startedAtIso },
+            completedAtIso = ordered.lastOrNull { it.entry.completedAtIso != null }?.entry?.completedAtIso,
             updatedAtEpochSec = latestUpdated,
             nextAiringEpisode = nextAiringAbsoluteEpisode,
             nextAiringAtEpochSec = airingPart?.entry?.nextAiringAtEpochSec,

@@ -56,6 +56,7 @@ import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.list.LinkedProviderPart
@@ -92,6 +93,7 @@ fun SplitCourLinkSheet(
         catalogAdditions: List<CatalogMediaItem>,
     ) -> Unit,
     onResetManualLink: () -> Unit,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -110,6 +112,7 @@ fun SplitCourLinkSheet(
             malCandidates = malCandidates,
             anilistCandidates = anilistCandidates,
             linkSearchState = linkSearchState,
+            titleLanguage = titleLanguage,
             onStartCatalogSearch = onStartCatalogSearch,
             onCatalogQueryChange = onCatalogQueryChange,
             onRetryCatalogSearch = onRetryCatalogSearch,
@@ -152,6 +155,7 @@ internal fun SplitCourLinkSheetContent(
     ) -> Unit,
     onResetManualLink: () -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val haptics = LocalHapticFeedback.current
     val isManga = item.mediaTypeKind == MediaTypeKind.MANGA
@@ -188,6 +192,7 @@ internal fun SplitCourLinkSheetContent(
         MatchVerificationPreviewContent(
             candidate = inspecting,
             mode = mode,
+            titleLanguage = titleLanguage,
             enrichedDetail = linkSearchState.previewDetail?.takeIf {
                 it.provider == inspecting.provider && it.providerMediaId == inspecting.providerMediaId
             },
@@ -335,14 +340,14 @@ internal fun SplitCourLinkSheetContent(
                 val existing = malById[id] ?: item.malParts.firstOrNull { it.entry.providerMediaId == id }?.entry
                 when {
                     existing != null -> StagedPartDisplay(
-                        title = existing.preferredTitle,
+                        title = existing.resolveTitle(titleLanguage),
                         totalUnits = existing.totalEpisodes,
                         isPendingAddition = false,
                     )
 
                     else -> stagedCatalogAdditions[AuthProvider.MAL to id]?.let { added ->
                         StagedPartDisplay(
-                            title = added.primaryTitle,
+                            title = added.resolveTitle(titleLanguage),
                             totalUnits = added.totalUnits,
                             isPendingAddition = true,
                         )
@@ -377,14 +382,14 @@ internal fun SplitCourLinkSheetContent(
                 val existing = alById[id] ?: item.anilistParts.firstOrNull { it.entry.providerMediaId == id }?.entry
                 when {
                     existing != null -> StagedPartDisplay(
-                        title = existing.preferredTitle,
+                        title = existing.resolveTitle(titleLanguage),
                         totalUnits = existing.totalEpisodes,
                         isPendingAddition = false,
                     )
 
                     else -> stagedCatalogAdditions[AuthProvider.ANILIST to id]?.let { added ->
                         StagedPartDisplay(
-                            title = added.primaryTitle,
+                            title = added.resolveTitle(titleLanguage),
                             totalUnits = added.totalUnits,
                             isPendingAddition = true,
                         )
@@ -460,6 +465,7 @@ internal fun SplitCourLinkSheetContent(
                 error = activeSearchError,
                 candidates = mergedResults,
                 unitLower = unitLower,
+                titleLanguage = titleLanguage,
                 onQueryChange = { updated ->
                     searchQuery = updated
                     onCatalogQueryChange(updated)

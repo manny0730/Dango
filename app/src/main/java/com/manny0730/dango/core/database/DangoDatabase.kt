@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MediaLinkMapEntity::class,
         PendingMutationEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(DangoTypeConverters::class)
@@ -220,13 +220,20 @@ abstract class DangoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `provider_anime_entries` ADD COLUMN `startedAtIso` TEXT")
+                db.execSQL("ALTER TABLE `provider_anime_entries` ADD COLUMN `completedAtIso` TEXT")
+            }
+        }
+
         fun create(context: Context): DangoDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 DangoDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

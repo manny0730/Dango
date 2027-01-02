@@ -5,6 +5,7 @@ import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
 import com.manny0730.dango.core.security.AuthProvider
+import kotlinx.serialization.Serializable
 
 enum class WatchlistMode {
     MAL_ONLY,
@@ -12,6 +13,7 @@ enum class WatchlistMode {
     MERGED,
 }
 
+@Serializable
 enum class WatchlistSortOption {
     LAST_UPDATED,
     TITLE,
@@ -61,6 +63,8 @@ data class ReconciledWatchlistItem(
     val effectiveTotalVolumes: Int? = null,
     val effectiveScoreNormalized10: Double,
     val effectiveIsRewatching: Boolean,
+    val effectiveStartedAtIso: String? = null,
+    val effectiveCompletedAtIso: String? = null,
     val updatedAtEpochSec: Long,
     val nextAiringEpisode: Int? = null,
     val nextAiringAtEpochSec: Long? = null,

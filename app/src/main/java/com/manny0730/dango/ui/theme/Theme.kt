@@ -11,9 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 private val LocalDangoExtendedColors = staticCompositionLocalOf { DangoLightExtendedColors }
+
+private object NoOpHapticFeedback : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
+}
 
 object DangoTheme {
     val extendedColors: DangoExtendedColors
@@ -26,7 +33,8 @@ object DangoTheme {
 @Composable
 fun DangoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = when {
@@ -40,8 +48,12 @@ fun DangoTheme(
     }
 
     val extendedColors = if (darkTheme) DangoDarkExtendedColors else DangoLightExtendedColors
+    val effectiveHaptics = if (hapticsEnabled) LocalHapticFeedback.current else NoOpHapticFeedback
 
-    CompositionLocalProvider(LocalDangoExtendedColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalDangoExtendedColors provides extendedColors,
+        LocalHapticFeedback provides effectiveHaptics,
+    ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             typography = DangoTypography,

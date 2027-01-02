@@ -339,6 +339,21 @@ class CatalogDtosAndRepositoryTest {
                 request: GraphQlVariablesRequest,
             ): AniListCatalogSearchResponseDto = AniListCatalogSearchResponseDto()
 
+            override suspend fun getDiscoverAnimeBatch(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListDiscoverAnimeBatchResponseDto = AniListDiscoverAnimeBatchResponseDto()
+
+            override suspend fun getDiscoverMangaBatch(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListDiscoverMangaBatchResponseDto = AniListDiscoverMangaBatchResponseDto()
+
+            override suspend fun queryAiringSchedules(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListAiringScheduleResponseDto = AniListAiringScheduleResponseDto()
+
             override suspend fun getMediaDetail(
                 authorization: String?,
                 request: GraphQlVariablesRequest,
@@ -517,7 +532,7 @@ class CatalogDtosAndRepositoryTest {
         val alBrowseJson = """
             {
               "data": {
-                "Page": {
+                "currentSeason": {
                   "media": [
                     {
                       "id": 154587,
@@ -535,29 +550,56 @@ class CatalogDtosAndRepositoryTest {
                       "nextAiringEpisode": { "episode": 4, "airingAt": 1900000000, "timeUntilAiring": 3600 }
                     }
                   ]
+                },
+                "trending": { "media": [] },
+                "topAiring": { "media": [] },
+                "topUpcoming": { "media": [] },
+                "justAdded": {
+                  "media": [
+                    {
+                      "id": 999901,
+                      "title": { "romaji": "", "english": "   ", "native": null },
+                      "coverImage": { "large": "https://anilist.co/valid.jpg" }
+                    },
+                    {
+                      "id": 999902,
+                      "title": { "romaji": "Missing Art Show" },
+                      "coverImage": { "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/default.jpg" }
+                    },
+                    {
+                      "id": 999903,
+                      "title": { "romaji": "Brand New Valid Anime" },
+                      "coverImage": { "large": "https://anilist.co/new.jpg" }
+                    }
+                  ]
                 }
               }
             }
         """.trimIndent()
         val alResp = NetworkFactory.sharedJson.decodeFromString(
-            AniListCatalogSearchResponseDto.serializer(),
+            AniListDiscoverAnimeBatchResponseDto.serializer(),
             alBrowseJson,
         )
-        val alItem = CatalogDtoMapper.fromAniListMedia(alResp.data!!.page!!.media.single(), MediaTypeKind.ANIME)
+        val alItem = CatalogDtoMapper.fromAniListMedia(alResp.data!!.currentSeason!!.media.single(), MediaTypeKind.ANIME)
         assertEquals(52991L, alItem.idMal)
         assertEquals(4, alItem.nextAiringEpisode)
         assertEquals(1900000000L, alItem.nextAiringAtEpochSec)
         assertEquals("Line 1\nLine 2", alItem.synopsis)
+
+        // Pre-fallback ID_DESC stub filtering rejects blank titles and default.jpg placeholders.
+        val validJustAdded = alResp.data!!.justAdded!!.media.filter(CatalogDtoMapper::isValidJustAddedCandidate)
+        assertEquals(listOf(999903L), validJustAdded.map { it.id })
     }
 
     @Test
-    fun discoverBrowse_sharesAniListCacheAcrossMergedAndAniListModesAndMapsMal404ToNotFound() = runTest(testDispatcher) {
+    fun discoverBrowse_batchesAniListIntoSingleQueryPerMediaTypeAndMapsMalOnlyShelves() = runTest(testDispatcher) {
         val sessionStore = TestSessionStore()
-        var alCalls = 0
+        var alAnimeBatchCalls = 0
+        var alMangaBatchCalls = 0
         var malSeasonCalls = 0
-        var malAnimeRankCalls = 0
-        var malMangaRankCalls = 0
-        val recordedAlQueries = mutableListOf<GraphQlVariablesRequest>()
+        val malAnimeRankingsRequested = mutableListOf<Pair<String, Int>>()
+        val malMangaRankingsRequested = mutableListOf<Pair<String, Int>>()
+        val recordedAlAnimeRequests = mutableListOf<GraphQlVariablesRequest>()
 
         val malCatalogApi = object : MalCatalogApi {
             override suspend fun searchAnime(
@@ -625,11 +667,11 @@ class CatalogDtosAndRepositoryTest {
                 nsfw: Boolean,
                 fields: String,
             ): MalAnimeRankingResponseDto {
-                malAnimeRankCalls++
-                assertEquals(MalCatalogApi.ANIME_RANKING_AIRING, rankingType)
-                return MalAnimeRankingResponseDto(
-                    data = listOf(MalAnimeRankingItemDto(MalAnimeCatalogNodeDto(id = 20L, title = "Top Airing"))),
-                )
+                malAnimeRankingsRequested.add(rankingType to limit)
+                val items = (1..12).map { idx ->
+                    MalAnimeRankingItemDto(MalAnimeCatalogNodeDto(id = idx.toLong(), title = "$rankingType #$idx"))
+                }
+                return MalAnimeRankingResponseDto(data = items)
             }
 
             override suspend fun getMangaRanking(
@@ -641,34 +683,79 @@ class CatalogDtosAndRepositoryTest {
                 nsfw: Boolean,
                 fields: String,
             ): MalMangaRankingResponseDto {
-                malMangaRankCalls++
-                return MalMangaRankingResponseDto(
-                    data = listOf(MalMangaRankingItemDto(MalMangaCatalogNodeDto(id = 30L, title = "Manga $rankingType"))),
-                )
+                malMangaRankingsRequested.add(rankingType to limit)
+                val items = (1..12).map { idx ->
+                    MalMangaRankingItemDto(MalMangaCatalogNodeDto(id = idx.toLong(), title = "Manga $rankingType #$idx"))
+                }
+                return MalMangaRankingResponseDto(data = items)
             }
         }
+
+        fun mediaPage(prefix: String, count: Int): AniListCatalogPageDto = AniListCatalogPageDto(
+            media = (1..count).map { idx ->
+                AniListCatalogMediaDto(
+                    id = (prefix.hashCode().toLong() and 0xFFFFL) * 100L + idx,
+                    idMal = 500L + idx,
+                    title = com.manny0730.dango.data.list.AniListTitleDto(romaji = "$prefix #$idx"),
+                    coverImage = AniListCatalogCoverImageDto(large = "https://anilist.co/$prefix-$idx.jpg"),
+                )
+            },
+        )
 
         val alCatalogApi = object : AniListCatalogApi {
             override suspend fun searchMedia(
                 authorization: String?,
                 request: GraphQlVariablesRequest,
-            ): AniListCatalogSearchResponseDto {
-                alCalls++
-                recordedAlQueries.add(request)
-                return AniListCatalogSearchResponseDto(
-                    data = AniListCatalogSearchDataDto(
-                        page = AniListCatalogPageDto(
-                            media = listOf(
-                                AniListCatalogMediaDto(
-                                    id = 100L + alCalls,
-                                    idMal = 500L + alCalls,
-                                    title = com.manny0730.dango.data.list.AniListTitleDto(romaji = "AL Item $alCalls"),
-                                ),
-                            ),
-                        ),
+            ): AniListCatalogSearchResponseDto = AniListCatalogSearchResponseDto()
+
+            override suspend fun getDiscoverAnimeBatch(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListDiscoverAnimeBatchResponseDto {
+                alAnimeBatchCalls++
+                recordedAlAnimeRequests.add(request)
+                val stubMedia = listOf(
+                    AniListCatalogMediaDto(
+                        id = 1L,
+                        title = com.manny0730.dango.data.list.AniListTitleDto(romaji = "  "),
+                        coverImage = AniListCatalogCoverImageDto(large = "https://anilist.co/ok.jpg"),
+                    ),
+                    AniListCatalogMediaDto(
+                        id = 2L,
+                        title = com.manny0730.dango.data.list.AniListTitleDto(romaji = "No Cover"),
+                        coverImage = null,
+                    ),
+                )
+                return AniListDiscoverAnimeBatchResponseDto(
+                    data = AniListDiscoverAnimeBatchDataDto(
+                        currentSeason = mediaPage("season", 15),
+                        trending = mediaPage("trend", 15),
+                        topAiring = mediaPage("airing", 12),
+                        topUpcoming = mediaPage("upcoming", 12),
+                        justAdded = AniListCatalogPageDto(media = stubMedia + mediaPage("added", 23).media),
                     ),
                 )
             }
+
+            override suspend fun getDiscoverMangaBatch(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListDiscoverMangaBatchResponseDto {
+                alMangaBatchCalls++
+                return AniListDiscoverMangaBatchResponseDto(
+                    data = AniListDiscoverMangaBatchDataDto(
+                        trending = mediaPage("mtrend", 15),
+                        popularReleasing = mediaPage("mrel", 15),
+                        topRated = mediaPage("mtop", 12),
+                        justAdded = mediaPage("madd", 22),
+                    ),
+                )
+            }
+
+            override suspend fun queryAiringSchedules(
+                authorization: String?,
+                request: GraphQlVariablesRequest,
+            ): AniListAiringScheduleResponseDto = AniListAiringScheduleResponseDto()
 
             override suspend fun getMediaDetail(
                 authorization: String?,
@@ -716,40 +803,93 @@ class CatalogDtosAndRepositoryTest {
             ioDispatcher = testDispatcher,
         )
 
-        // First Merged Anime browse fetches Current Season (SPRING 2027) + Trending Now.
+        // Single aliased AniList GraphQL call returns all 5 Anime shelves in order!
         val mergedAnime = repo.getDiscoverBrowseFeed(WatchlistMode.MERGED, MediaTypeKind.ANIME)
         assertTrue(mergedAnime is DiscoverBrowseResult.Success)
-        val shelves = (mergedAnime as DiscoverBrowseResult.Success).feed.shelves
-        assertEquals(listOf(DiscoverShelfKind.CURRENT_SEASON, DiscoverShelfKind.TRENDING_NOW), shelves.map { it.kind })
-        assertEquals(2, alCalls)
-        assertTrue(recordedAlQueries.any { it.variables["season"]?.jsonPrimitive?.content == "SPRING" && it.variables["seasonYear"]?.jsonPrimitive?.int == 2027 })
+        val animeShelves = (mergedAnime as DiscoverBrowseResult.Success).feed.shelves
+        assertEquals(
+            listOf(
+                DiscoverShelfKind.CURRENT_SEASON,
+                DiscoverShelfKind.TRENDING_NOW,
+                DiscoverShelfKind.TOP_10_AIRING,
+                DiscoverShelfKind.TOP_10_UPCOMING,
+                DiscoverShelfKind.JUST_ADDED,
+            ),
+            animeShelves.map { it.kind },
+        )
+        assertEquals(1, alAnimeBatchCalls)
+        assertEquals(10, animeShelves[2].items.size)
+        assertTrue(animeShelves[2].showRankBadges)
+        assertEquals(10, animeShelves[3].items.size)
+        assertTrue(animeShelves[3].showRankBadges)
+        assertEquals(20, animeShelves[4].items.size)
+        assertTrue(animeShelves[4].items.none { it.providerMediaId == 1L || it.providerMediaId == 2L })
+        assertTrue(
+            recordedAlAnimeRequests.single().variables["season"]?.jsonPrimitive?.content == "SPRING" &&
+                recordedAlAnimeRequests.single().variables["seasonYear"]?.jsonPrimitive?.int == 2027,
+        )
 
         // Switching to ANILIST_ONLY shares the exact same AniList cache (ZERO new calls!).
         val alOnlyAnime = repo.getDiscoverBrowseFeed(WatchlistMode.ANILIST_ONLY, MediaTypeKind.ANIME)
         assertTrue(alOnlyAnime is DiscoverBrowseResult.Success)
-        assertEquals(2, alCalls)
+        assertEquals(1, alAnimeBatchCalls)
+
+        // Single aliased AniList Manga call returns all 4 Manga shelves in order!
+        val mergedManga = repo.getDiscoverBrowseFeed(WatchlistMode.MERGED, MediaTypeKind.MANGA)
+        assertTrue(mergedManga is DiscoverBrowseResult.Success)
+        val mangaShelves = (mergedManga as DiscoverBrowseResult.Success).feed.shelves
+        assertEquals(
+            listOf(
+                DiscoverShelfKind.TRENDING_NOW,
+                DiscoverShelfKind.POPULAR_RELEASING,
+                DiscoverShelfKind.TOP_10_RATED,
+                DiscoverShelfKind.JUST_ADDED,
+            ),
+            mangaShelves.map { it.kind },
+        )
+        assertEquals(1, alMangaBatchCalls)
+        assertEquals(10, mangaShelves[2].items.size)
+        assertTrue(mangaShelves[2].showRankBadges)
+        assertEquals(20, mangaShelves[3].items.size)
 
         // forceRefresh bypasses cache.
         repo.getDiscoverBrowseFeed(WatchlistMode.MERGED, MediaTypeKind.ANIME, forceRefresh = true)
-        assertEquals(4, alCalls)
+        assertEquals(2, alAnimeBatchCalls)
 
-        // MAL-only Anime & Manga browse shelves hit MAL seasonal & ranking endpoints.
+        // MAL-only Anime returns 4 shelves (omitting Just Added) with Top 10 capped cleanly.
         val malAnime = repo.getDiscoverBrowseFeed(WatchlistMode.MAL_ONLY, MediaTypeKind.ANIME)
         assertTrue(malAnime is DiscoverBrowseResult.Success)
+        val malAnimeShelves = (malAnime as DiscoverBrowseResult.Success).feed.shelves
         assertEquals(
-            listOf(DiscoverShelfKind.CURRENT_SEASON, DiscoverShelfKind.TOP_AIRING),
-            (malAnime as DiscoverBrowseResult.Success).feed.shelves.map { it.kind },
+            listOf(
+                DiscoverShelfKind.CURRENT_SEASON,
+                DiscoverShelfKind.TRENDING_NOW,
+                DiscoverShelfKind.TOP_10_AIRING,
+                DiscoverShelfKind.TOP_10_UPCOMING,
+            ),
+            malAnimeShelves.map { it.kind },
         )
         assertEquals(1, malSeasonCalls)
-        assertEquals(1, malAnimeRankCalls)
+        assertEquals(10, malAnimeShelves[2].items.size)
+        assertTrue(malAnimeShelves[2].showRankBadges)
+        assertEquals(10, malAnimeShelves[3].items.size)
+        assertTrue(malAnimeShelves[3].showRankBadges)
+        assertTrue((MalCatalogApi.ANIME_RANKING_AIRING to 10) in malAnimeRankingsRequested)
+        assertTrue((MalCatalogApi.ANIME_RANKING_UPCOMING to 10) in malAnimeRankingsRequested)
+        assertTrue((MalCatalogApi.ANIME_RANKING_POPULAR to 20) in malAnimeRankingsRequested)
 
+        // MAL-only Manga returns 2 distinct non-overlapping shelves (Popular Manga + Top 10 Rated).
         val malManga = repo.getDiscoverBrowseFeed(WatchlistMode.MAL_ONLY, MediaTypeKind.MANGA)
         assertTrue(malManga is DiscoverBrowseResult.Success)
+        val malMangaShelves = (malManga as DiscoverBrowseResult.Success).feed.shelves
         assertEquals(
-            listOf(DiscoverShelfKind.POPULAR_MANGA, DiscoverShelfKind.TOP_RANKED),
-            (malManga as DiscoverBrowseResult.Success).feed.shelves.map { it.kind },
+            listOf(DiscoverShelfKind.POPULAR_MANGA, DiscoverShelfKind.TOP_10_RATED),
+            malMangaShelves.map { it.kind },
         )
-        assertEquals(2, malMangaRankCalls)
+        assertEquals(10, malMangaShelves[1].items.size)
+        assertTrue(malMangaShelves[1].showRankBadges)
+        assertTrue((MalCatalogApi.MANGA_RANKING_POPULAR to 20) in malMangaRankingsRequested)
+        assertTrue((MalCatalogApi.MANGA_RANKING_ALL to 10) in malMangaRankingsRequested)
 
         // MAL 404 maps to NotFound cleanly.
         assertEquals(

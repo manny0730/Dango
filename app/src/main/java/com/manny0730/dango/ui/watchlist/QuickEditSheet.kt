@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -24,12 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,13 +72,21 @@ import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.list.AniListScoreFormat
+import com.manny0730.dango.data.list.DateOverride
 import com.manny0730.dango.data.list.LinkedProviderPart
 import com.manny0730.dango.data.list.ReconciledWatchlistItem
 import com.manny0730.dango.data.list.WATCHLIST_TAB_ORDER
+import com.manny0730.dango.data.list.WatchDateRules
 import com.manny0730.dango.data.list.WatchlistDisplayHelpers
 import com.manny0730.dango.data.list.WatchlistMode
 import com.manny0730.dango.ui.theme.DangoTheme
+import java.time.LocalDate
 import kotlin.math.roundToInt
+
+private enum class QuickEditDateField {
+    STARTED,
+    FINISHED,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,10 +101,13 @@ fun QuickEditSheet(
         progressVolumes: Int,
         scoreNormalized10: Double,
         isRewatching: Boolean,
+        startedAtOverride: DateOverride,
+        completedAtOverride: DateOverride,
     ) -> Unit,
     onDelete: () -> Unit,
     onOpenLinkSettings: () -> Unit,
     draft: QuickEditDraft? = null,
+    autoStampDates: Boolean = true,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -109,6 +125,7 @@ fun QuickEditSheet(
             mode = mode,
             aniListScoreFormat = aniListScoreFormat,
             draft = draft,
+            autoStampDates = autoStampDates,
             onSave = onSave,
             onDelete = onDelete,
             onOpenLinkSettings = onOpenLinkSettings,
@@ -121,6 +138,7 @@ fun QuickEditSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QuickEditSheetContent(
     item: ReconciledWatchlistItem,
@@ -132,14 +150,18 @@ internal fun QuickEditSheetContent(
         progressVolumes: Int,
         scoreNormalized10: Double,
         isRewatching: Boolean,
+        startedAtOverride: DateOverride,
+        completedAtOverride: DateOverride,
     ) -> Unit,
     onDelete: () -> Unit,
     onOpenLinkSettings: () -> Unit,
     modifier: Modifier = Modifier,
     draft: QuickEditDraft? = null,
+    autoStampDates: Boolean = true,
 ) {
     val haptics = LocalHapticFeedback.current
     val isManga = item.mediaTypeKind == MediaTypeKind.MANGA
+    val todayIso = remember { LocalDate.now().toString() }
 
     var selectedStatus by remember(item.groupId, draft) {
         mutableStateOf(draft?.initialStatus ?: item.effectiveStatus)
@@ -155,6 +177,21 @@ internal fun QuickEditSheetContent(
     }
     var isRewatching by remember(item.groupId, draft) {
         mutableStateOf(draft?.initialIsRewatching ?: item.effectiveIsRewatching)
+    }
+    var startedAtIso by remember(item.groupId, draft) {
+        mutableStateOf(draft?.initialStartedAtIso ?: item.effectiveStartedAtIso)
+    }
+    var completedAtIso by remember(item.groupId, draft) {
+        mutableStateOf(draft?.initialCompletedAtIso ?: item.effectiveCompletedAtIso)
+    }
+    var startedAtOverride by remember(item.groupId, draft) {
+        mutableStateOf<DateOverride>(DateOverride.Auto)
+    }
+    var completedAtOverride by remember(item.groupId, draft) {
+        mutableStateOf<DateOverride>(DateOverride.Auto)
+    }
+    var activeDatePickerField by remember(item.groupId, draft) {
+        mutableStateOf<QuickEditDateField?>(null)
     }
     var confirmRemove by remember(item.groupId, draft) { mutableStateOf(false) }
 
@@ -242,11 +279,32 @@ internal fun QuickEditSheetContent(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             selectedStatus = status
-                            if (status == UnifiedWatchStatus.COMPLETED && maxUnits != null) {
-                                progress = maxUnits
+                            if (status == UnifiedWatchStatus.COMPLETED) {
+                                if (maxUnits != null) {
+                                    progress = maxUnits
+                                }
                                 isRewatching = false
-                            } else if (status != UnifiedWatchStatus.WATCHING) {
-                                isRewatching = false
+                                if (autoStampDates) {
+                                    if (completedAtIso == null && completedAtOverride !is DateOverride.Clear) {
+                                        completedAtIso = todayIso
+                                    }
+                                    if (startedAtIso == null && startedAtOverride !is DateOverride.Clear) {
+                                        startedAtIso = todayIso
+                                    }
+                                }
+                            } else {
+                                if (status != UnifiedWatchStatus.WATCHING) {
+                                    isRewatching = false
+                                }
+                                if (autoStampDates &&
+                                    status == UnifiedWatchStatus.WATCHING &&
+                                    !isRewatching &&
+                                    item.effectiveStatus == UnifiedWatchStatus.PLAN_TO_WATCH &&
+                                    startedAtIso == null &&
+                                    startedAtOverride !is DateOverride.Clear
+                                ) {
+                                    startedAtIso = todayIso
+                                }
                             }
                         },
                         leadingIcon = if (selected) {
@@ -421,6 +479,14 @@ internal fun QuickEditSheetContent(
             }
         }
 
+        // Restrained Start & Finish date row
+        QuickEditDatesRow(
+            startedAtIso = startedAtIso,
+            completedAtIso = completedAtIso,
+            onEditStarted = { activeDatePickerField = QuickEditDateField.STARTED },
+            onEditFinished = { activeDatePickerField = QuickEditDateField.FINISHED },
+        )
+
         // Merged Mode sync & link row
         if (mode == WatchlistMode.MERGED) {
             Row(
@@ -511,11 +577,198 @@ internal fun QuickEditSheetContent(
             Button(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSave(selectedStatus, progress, progressVolumes, scoreNormalized, isRewatching)
+                    onSave(
+                        selectedStatus,
+                        progress,
+                        progressVolumes,
+                        scoreNormalized,
+                        isRewatching,
+                        startedAtOverride,
+                        completedAtOverride,
+                    )
                 },
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             ) {
                 Text(text = stringResource(R.string.action_save))
+            }
+        }
+    }
+
+    val pickerField = activeDatePickerField
+    if (pickerField != null) {
+        val currentIso = when (pickerField) {
+            QuickEditDateField.STARTED -> startedAtIso
+            QuickEditDateField.FINISHED -> completedAtIso
+        }
+        val initialMillis = remember(pickerField, currentIso, todayIso) {
+            WatchDateRules.isoToDatePickerUtcMillis(currentIso)
+                ?: WatchDateRules.isoToDatePickerUtcMillis(todayIso)
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { activeDatePickerField = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chosenIso = WatchDateRules.datePickerUtcMillisToIso(
+                            datePickerState.selectedDateMillis,
+                        )
+                        if (chosenIso != null) {
+                            when (pickerField) {
+                                QuickEditDateField.STARTED -> {
+                                    startedAtIso = chosenIso
+                                    startedAtOverride = DateOverride.Set(chosenIso)
+                                }
+
+                                QuickEditDateField.FINISHED -> {
+                                    completedAtIso = chosenIso
+                                    completedAtOverride = DateOverride.Set(chosenIso)
+                                }
+                            }
+                        }
+                        activeDatePickerField = null
+                    },
+                ) {
+                    Text(text = stringResource(R.string.action_ok))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (currentIso != null) {
+                        TextButton(
+                            onClick = {
+                                when (pickerField) {
+                                    QuickEditDateField.STARTED -> {
+                                        startedAtIso = null
+                                        startedAtOverride = DateOverride.Clear
+                                    }
+
+                                    QuickEditDateField.FINISHED -> {
+                                        completedAtIso = null
+                                        completedAtOverride = DateOverride.Clear
+                                    }
+                                }
+                                activeDatePickerField = null
+                            },
+                        ) {
+                            Text(text = stringResource(R.string.action_clear))
+                        }
+                    }
+                    TextButton(onClick = { activeDatePickerField = null }) {
+                        Text(text = stringResource(R.string.action_cancel))
+                    }
+                }
+            },
+        ) {
+            DatePicker(
+                state = datePickerState,
+                title = {
+                    Text(
+                        text = stringResource(
+                            when (pickerField) {
+                                QuickEditDateField.STARTED -> R.string.quick_edit_pick_started_title
+                                QuickEditDateField.FINISHED -> R.string.quick_edit_pick_finished_title
+                            },
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickEditDatesRow(
+    startedAtIso: String?,
+    completedAtIso: String?,
+    onEditStarted: () -> Unit,
+    onEditFinished: () -> Unit,
+) {
+    val startedDisplay = remember(startedAtIso) {
+        WatchDateRules.formatDisplayDate(startedAtIso)
+    } ?: stringResource(R.string.quick_edit_date_not_set)
+    val finishedDisplay = remember(completedAtIso) {
+        WatchDateRules.formatDisplayDate(completedAtIso)
+    } ?: stringResource(R.string.quick_edit_date_not_set)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        QuickEditDateCell(
+            label = stringResource(R.string.quick_edit_started_label),
+            value = startedDisplay,
+            isSet = startedAtIso != null,
+            onClick = onEditStarted,
+            modifier = Modifier.weight(1f),
+        )
+        QuickEditDateCell(
+            label = stringResource(R.string.quick_edit_finished_label),
+            value = finishedDisplay,
+            isSet = completedAtIso != null,
+            onClick = onEditFinished,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun QuickEditDateCell(
+    label: String,
+    value: String,
+    isSet: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CalendarToday,
+                contentDescription = null,
+                tint = if (isSet) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(15.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (isSet) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -654,7 +907,7 @@ private fun QuickEditPreview() {
                 item = item,
                 mode = WatchlistMode.MERGED,
                 aniListScoreFormat = AniListScoreFormat.POINT_10_DECIMAL,
-                onSave = { _, _, _, _, _ -> },
+                onSave = { _, _, _, _, _, _, _ -> },
                 onDelete = {},
                 onOpenLinkSettings = {},
             )

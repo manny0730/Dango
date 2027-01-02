@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +56,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -77,6 +80,7 @@ import coil3.size.Size
 import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.AnimeSeason
 import com.manny0730.dango.data.catalog.CatalogMediaItem
@@ -115,6 +119,7 @@ fun DiscoverScreen(
     val activeKind = uiState.selectedMediaKind
     val tabState = uiState.stateFor(activeKind)
     val mode = uiState.mode
+    val titleLanguage = uiState.titleLanguage
 
     LaunchedEffect(Unit) {
         onActivated()
@@ -155,6 +160,7 @@ fun DiscoverScreen(
             DiscoverSearchResultsContent(
                 tabState = tabState,
                 mode = mode,
+                titleLanguage = titleLanguage,
                 onRetrySearch = { onRetrySearch(activeKind) },
                 onOpenOverview = onOpenItemOverview,
                 onRequestAdd = onRequestAddItem,
@@ -194,6 +200,7 @@ fun DiscoverScreen(
                             kind = activeKind,
                             shelves = tabState.browseShelves,
                             mode = mode,
+                            titleLanguage = titleLanguage,
                             onOpenOverview = onOpenItemOverview,
                             onRequestAdd = onRequestAddItem,
                             onOpenTrackedQuickEdit = onOpenTrackedQuickEdit,
@@ -349,6 +356,7 @@ private fun DiscoverBrowseShelvesContent(
     kind: MediaTypeKind,
     shelves: List<DiscoverShelf>,
     mode: WatchlistMode?,
+    titleLanguage: TitleLanguagePreference,
     onOpenOverview: (CatalogMediaItem) -> Unit,
     onRequestAdd: (CatalogMediaItem) -> Unit,
     onOpenTrackedQuickEdit: (CatalogMediaItem) -> Unit,
@@ -375,6 +383,7 @@ private fun DiscoverBrowseShelvesContent(
             DiscoverShelfSection(
                 shelf = shelf,
                 mode = mode,
+                titleLanguage = titleLanguage,
                 onOpenOverview = onOpenOverview,
                 onRequestAdd = onRequestAdd,
                 onOpenTrackedQuickEdit = onOpenTrackedQuickEdit,
@@ -387,6 +396,7 @@ private fun DiscoverBrowseShelvesContent(
 private fun DiscoverShelfSection(
     shelf: DiscoverShelf,
     mode: WatchlistMode?,
+    titleLanguage: TitleLanguagePreference,
     onOpenOverview: (CatalogMediaItem) -> Unit,
     onRequestAdd: (CatalogMediaItem) -> Unit,
     onOpenTrackedQuickEdit: (CatalogMediaItem) -> Unit,
@@ -419,14 +429,16 @@ private fun DiscoverShelfSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                items(
+                itemsIndexed(
                     items = shelf.items,
-                    key = { "${shelf.kind.name}:${it.provider.name}:${it.providerMediaId}" },
-                    contentType = { "discover_poster_card" },
-                ) { item ->
+                    key = { _, item -> "${shelf.kind.name}:${item.provider.name}:${item.providerMediaId}" },
+                    contentType = { _, _ -> "discover_poster_card" },
+                ) { index, item ->
                     DiscoverPosterCard(
                         item = item,
                         mode = mode,
+                        titleLanguage = titleLanguage,
+                        rank = if (shelf.showRankBadges) index + 1 else null,
                         onCardClick = { onOpenOverview(item) },
                         onActionClick = {
                             if (item.isInUserList) {
@@ -446,10 +458,13 @@ private fun DiscoverShelfSection(
 private fun DiscoverPosterCard(
     item: CatalogMediaItem,
     mode: WatchlistMode?,
+    titleLanguage: TitleLanguagePreference,
+    rank: Int?,
     onCardClick: () -> Unit,
     onActionClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val displayTitle = remember(item, titleLanguage) { item.resolveTitle(titleLanguage) }
     val isManga = item.mediaTypeKind == MediaTypeKind.MANGA
     val unitLower = if (isManga) "ch" else "ep"
 
@@ -472,7 +487,7 @@ private fun DiscoverPosterCard(
     }
     val actionCd = stringResource(
         if (item.isInUserList) R.string.discover_edit_tracked_cd else R.string.discover_add_item_cd,
-        item.primaryTitle,
+        displayTitle,
     )
 
     Column(
@@ -490,9 +505,46 @@ private fun DiscoverPosterCard(
         ) {
             DiscoverShelfPosterImage(
                 coverUrl = item.coverUrl,
-                title = item.primaryTitle,
+                title = displayTitle,
                 modifier = Modifier.fillMaxSize(),
             )
+
+            if (rank != null) {
+                // Subtle dark top gradient + crisp rank badge on TopStart so TopEnd remains clear
+                // for the 48.dp + / ✓ touch target with guaranteed WCAG AA contrast over bright art.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.56f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.76f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.discover_rank_badge, rank),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
 
             // Compact 30.dp circular + / ✓ button centered inside a 48.dp minimum touch target.
             Box(
@@ -540,7 +592,7 @@ private fun DiscoverPosterCard(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = item.primaryTitle,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 minLines = 2,
@@ -610,6 +662,7 @@ private fun DiscoverShelfPosterImage(
 private fun DiscoverSearchResultsContent(
     tabState: DiscoverMediaTabState,
     mode: WatchlistMode?,
+    titleLanguage: TitleLanguagePreference,
     onRetrySearch: () -> Unit,
     onOpenOverview: (CatalogMediaItem) -> Unit,
     onRequestAdd: (CatalogMediaItem) -> Unit,
@@ -695,6 +748,7 @@ private fun DiscoverSearchResultsContent(
                         DiscoverSearchResultRow(
                             item = item,
                             mode = mode,
+                            titleLanguage = titleLanguage,
                             onRowClick = { onOpenOverview(item) },
                             onActionClick = {
                                 if (item.isInUserList) {
@@ -715,10 +769,13 @@ private fun DiscoverSearchResultsContent(
 private fun DiscoverSearchResultRow(
     item: CatalogMediaItem,
     mode: WatchlistMode?,
+    titleLanguage: TitleLanguagePreference,
     onRowClick: () -> Unit,
     onActionClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val displayTitle = remember(item, titleLanguage) { item.resolveTitle(titleLanguage) }
+    val altTitle = remember(item, titleLanguage) { item.resolveAlternativeTitle(titleLanguage) }
     val isManga = item.mediaTypeKind == MediaTypeKind.MANGA
     val unitLower = if (isManga) "ch" else "ep"
 
@@ -745,7 +802,7 @@ private fun DiscoverSearchResultRow(
     }
     val actionCd = stringResource(
         if (item.isInUserList) R.string.discover_edit_tracked_cd else R.string.discover_add_item_cd,
-        item.primaryTitle,
+        displayTitle,
     )
 
     Surface(
@@ -763,7 +820,7 @@ private fun DiscoverSearchResultRow(
         ) {
             AnimePosterThumbnail(
                 coverUrl = item.coverUrl,
-                title = item.primaryTitle,
+                title = displayTitle,
                 flushToCardEdge = true,
                 modifier = Modifier
                     .width(76.dp)
@@ -786,13 +843,12 @@ private fun DiscoverSearchResultRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = item.primaryTitle,
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val altTitle = item.alternativeTitle
                     if (altTitle != null) {
                         Text(
                             text = altTitle,
@@ -914,7 +970,7 @@ private fun DiscoverBrowseSkeleton() {
             .padding(top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        repeat(2) {
+        repeat(3) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ShimmerBox(
                     modifier = Modifier
@@ -1141,6 +1197,10 @@ private fun shelfTitle(shelf: DiscoverShelf): String = when (shelf.kind) {
     }
 
     DiscoverShelfKind.TRENDING_NOW -> stringResource(R.string.discover_shelf_trending_now)
+    DiscoverShelfKind.TOP_10_AIRING -> stringResource(R.string.discover_shelf_top_10_airing)
+    DiscoverShelfKind.TOP_10_UPCOMING -> stringResource(R.string.discover_shelf_top_10_upcoming)
+    DiscoverShelfKind.TOP_10_RATED -> stringResource(R.string.discover_shelf_top_10_rated)
+    DiscoverShelfKind.JUST_ADDED -> stringResource(R.string.discover_shelf_just_added)
     DiscoverShelfKind.POPULAR_RELEASING -> stringResource(R.string.discover_shelf_popular_releasing)
     DiscoverShelfKind.TOP_AIRING -> stringResource(R.string.discover_shelf_top_airing)
     DiscoverShelfKind.POPULAR_MANGA -> stringResource(R.string.discover_shelf_popular_manga)

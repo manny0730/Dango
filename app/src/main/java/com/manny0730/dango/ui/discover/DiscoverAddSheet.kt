@@ -53,6 +53,7 @@ import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.list.WatchlistDisplayHelpers
@@ -87,6 +88,7 @@ fun DiscoverAddSheet(
     onCloseOverridePreview: () -> Unit,
     onConfirmOverrideCandidate: () -> Unit,
     onConfirmAdd: () -> Unit,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -103,6 +105,7 @@ fun DiscoverAddSheet(
             is DiscoverAddSheetState.SingleAccount -> {
                 SingleAccountAddSheetContent(
                     state = state,
+                    titleLanguage = titleLanguage,
                     onDismiss = onDismiss,
                     onSelectStatus = onSelectStatus,
                     onConfirmAdd = onConfirmAdd,
@@ -114,6 +117,7 @@ fun DiscoverAddSheet(
                     state = state,
                     malLocalEntries = malLocalEntries,
                     anilistLocalEntries = anilistLocalEntries,
+                    titleLanguage = titleLanguage,
                     onDismiss = onDismiss,
                     onSelectStatus = onSelectStatus,
                     onRetryAutoMatch = onRetryAutoMatch,
@@ -144,9 +148,12 @@ internal fun SingleAccountAddSheetContent(
     onSelectStatus: (UnifiedWatchStatus) -> Unit,
     onConfirmAdd: () -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val haptics = LocalHapticFeedback.current
     val item = state.item
+    val displayTitle = remember(item, titleLanguage) { item.resolveTitle(titleLanguage) }
+    val altTitle = remember(item, titleLanguage) { item.resolveAlternativeTitle(titleLanguage) }
     val isManga = item.mediaTypeKind == MediaTypeKind.MANGA
     val unitLower = if (isManga) "ch" else "ep"
     val formatLabel = WatchlistDisplayHelpers.formatMediaTypeLabel(item.mediaFormat, item.mediaTypeKind)
@@ -173,7 +180,7 @@ internal fun SingleAccountAddSheetContent(
         ) {
             AnimePosterThumbnail(
                 coverUrl = item.coverUrl,
-                title = item.primaryTitle,
+                title = displayTitle,
                 modifier = Modifier
                     .width(44.dp)
                     .aspectRatio(2f / 3f),
@@ -183,13 +190,12 @@ internal fun SingleAccountAddSheetContent(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = item.primaryTitle,
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val altTitle = item.alternativeTitle
                 if (altTitle != null) {
                     Text(
                         text = altTitle,
@@ -266,6 +272,7 @@ internal fun MergedAddSheetContent(
     onConfirmOverrideCandidate: () -> Unit,
     onConfirmAdd: () -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val haptics = LocalHapticFeedback.current
     val isManga = state.mediaTypeKind == MediaTypeKind.MANGA
@@ -277,6 +284,7 @@ internal fun MergedAddSheetContent(
         MatchVerificationPreviewContent(
             candidate = preview,
             mode = WatchlistMode.MERGED,
+            titleLanguage = titleLanguage,
             enrichedDetail = state.catalogSearch.previewDetail?.takeIf {
                 it.provider == preview.provider && it.providerMediaId == preview.providerMediaId
             },
@@ -301,8 +309,11 @@ internal fun MergedAddSheetContent(
             anilistLocalEntries
         }
         val referenceTitle = when (activeProvider) {
-            AuthProvider.MAL -> state.anilistItem?.primaryTitle ?: state.malItem?.primaryTitle.orEmpty()
-            AuthProvider.ANILIST -> state.malItem?.primaryTitle ?: state.anilistItem?.primaryTitle.orEmpty()
+            AuthProvider.MAL -> state.anilistItem?.resolveTitle(titleLanguage)
+                ?: state.malItem?.resolveTitle(titleLanguage).orEmpty()
+
+            AuthProvider.ANILIST -> state.malItem?.resolveTitle(titleLanguage)
+                ?: state.anilistItem?.resolveTitle(titleLanguage).orEmpty()
         }
         val mergedCandidates = remember(
             localCandidates,
@@ -360,6 +371,7 @@ internal fun MergedAddSheetContent(
                 error = state.catalogSearch.error,
                 candidates = mergedCandidates,
                 unitLower = unitLower,
+                titleLanguage = titleLanguage,
                 onQueryChange = onOverrideSearchQueryChange,
                 onRetry = onRetryOverrideSearch,
                 onSelectCandidate = onInspectOverrideCandidate,
@@ -403,6 +415,7 @@ internal fun MergedAddSheetContent(
             provider = AuthProvider.ANILIST,
             mediaTypeKind = state.mediaTypeKind,
             item = state.anilistItem,
+            titleLanguage = titleLanguage,
             autoMatchState = state.anilistAutoMatchState,
             isSkipped = state.isAnilistSkipped,
             canSkip = state.canSkipAnilist,
@@ -418,6 +431,7 @@ internal fun MergedAddSheetContent(
             provider = AuthProvider.MAL,
             mediaTypeKind = state.mediaTypeKind,
             item = state.malItem,
+            titleLanguage = titleLanguage,
             autoMatchState = state.malAutoMatchState,
             isSkipped = state.isMalSkipped,
             canSkip = state.canSkipMal,
@@ -471,6 +485,7 @@ private fun MergedProviderVerificationCard(
     provider: AuthProvider,
     mediaTypeKind: MediaTypeKind,
     item: CatalogMediaItem?,
+    titleLanguage: TitleLanguagePreference,
     autoMatchState: ProviderAutoMatchState,
     isSkipped: Boolean,
     canSkip: Boolean,
@@ -619,6 +634,8 @@ private fun MergedProviderVerificationCard(
                 }
 
                 item != null -> {
+                    val displayTitle = remember(item, titleLanguage) { item.resolveTitle(titleLanguage) }
+                    val altTitle = remember(item, titleLanguage) { item.resolveAlternativeTitle(titleLanguage) }
                     val formatLabel = WatchlistDisplayHelpers.formatMediaTypeLabel(
                         item.mediaFormat,
                         item.mediaTypeKind,
@@ -638,7 +655,7 @@ private fun MergedProviderVerificationCard(
                     ) {
                         AnimePosterThumbnail(
                             coverUrl = item.coverUrl,
-                            title = item.primaryTitle,
+                            title = displayTitle,
                             modifier = Modifier
                                 .width(40.dp)
                                 .aspectRatio(2f / 3f),
@@ -648,13 +665,12 @@ private fun MergedProviderVerificationCard(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = item.primaryTitle,
+                                text = displayTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val altTitle = item.alternativeTitle
                             if (altTitle != null) {
                                 Text(
                                     text = altTitle,

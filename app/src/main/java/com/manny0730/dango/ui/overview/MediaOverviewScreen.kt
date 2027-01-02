@@ -72,6 +72,8 @@ import com.manny0730.dango.R
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.TitleLanguagePreference
+import com.manny0730.dango.core.preferences.TitleResolver
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.data.catalog.CatalogDtoMapper
 import com.manny0730.dango.data.catalog.CatalogMediaItem
@@ -107,6 +109,7 @@ fun MediaOverviewScreen(
     onOpenSyncAndLink: () -> Unit,
     onRequestAddToList: (CatalogMediaItem) -> Unit,
     modifier: Modifier = Modifier,
+    titleLanguage: TitleLanguagePreference = TitleLanguagePreference.ENGLISH,
 ) {
     val haptics = LocalHapticFeedback.current
     val mediaTypeKind = item?.mediaTypeKind
@@ -131,25 +134,23 @@ fun MediaOverviewScreen(
         }
     }
 
-    val primaryTitle = detail?.primaryTitle?.takeIf { it.isNotBlank() }
-        ?: item?.displayTitle?.takeIf { it.isNotBlank() }
-        ?: seedCatalogItem?.primaryTitle
-        ?: ""
-    val alternativeTitle = remember(detail, cachedPrimaryEntry, seedCatalogItem, primaryTitle) {
-        detail?.alternativeTitle
-            ?: seedCatalogItem?.alternativeTitle
-            ?: run {
-                val entry = cachedPrimaryEntry ?: return@run null
-                val primaryTrim = primaryTitle.trim()
-                when {
-                    entry.titleRomaji.isNotBlank() && !entry.titleRomaji.trim().equals(primaryTrim, ignoreCase = true) ->
-                        entry.titleRomaji
-                    !entry.titleEnglish.isNullOrBlank() && !entry.titleEnglish.trim().equals(primaryTrim, ignoreCase = true) ->
-                        entry.titleEnglish
-                    !entry.titleNative.isNullOrBlank() && !entry.titleNative.trim().equals(primaryTrim, ignoreCase = true) ->
-                        entry.titleNative
-                    else -> null
-                }
+    val primaryTitle = remember(detail, item, seedCatalogItem, titleLanguage) {
+        detail?.resolveTitle(titleLanguage)?.takeIf { it.isNotBlank() }
+            ?: item?.displayTitle?.takeIf { it.isNotBlank() }
+            ?: seedCatalogItem?.resolveTitle(titleLanguage)
+            ?: ""
+    }
+    val alternativeTitle = remember(detail, cachedPrimaryEntry, seedCatalogItem, primaryTitle, titleLanguage) {
+        detail?.resolveAlternativeTitle(titleLanguage)
+            ?: seedCatalogItem?.resolveAlternativeTitle(titleLanguage)
+            ?: cachedPrimaryEntry?.let { entry ->
+                TitleResolver.resolveAlternative(
+                    titleEnglish = entry.titleEnglish,
+                    titleRomaji = entry.titleRomaji,
+                    titleNative = entry.titleNative,
+                    preference = titleLanguage,
+                    resolvedPrimary = primaryTitle,
+                )
             }
     }
 

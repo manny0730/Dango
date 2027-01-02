@@ -37,6 +37,8 @@ interface MalListApi {
         @Field("is_rewatching") isRewatching: Boolean? = null,
         @Field("score") score: Int? = null,
         @Field("num_watched_episodes") numWatchedEpisodes: Int? = null,
+        @Field("start_date") startDate: String? = null,
+        @Field("finish_date") finishDate: String? = null,
     ): MalListStatusDto
 
     @DELETE("anime/{animeId}/my_list_status")
@@ -70,6 +72,8 @@ interface MalListApi {
         @Field("score") score: Int? = null,
         @Field("num_chapters_read") numChaptersRead: Int? = null,
         @Field("num_volumes_read") numVolumesRead: Int? = null,
+        @Field("start_date") startDate: String? = null,
+        @Field("finish_date") finishDate: String? = null,
     ): MalMangaListStatusDto
 
     @DELETE("manga/{mangaId}/my_list_status")
@@ -80,9 +84,9 @@ interface MalListApi {
 
     companion object {
         const val DEFAULT_LIST_FIELDS =
-            "list_status,num_episodes,mean,media_type,status,alternative_titles"
+            "list_status{status,score,num_episodes_watched,is_rewatching,updated_at,start_date,finish_date},num_episodes,mean,media_type,status,alternative_titles"
         const val DEFAULT_MANGA_LIST_FIELDS =
-            "list_status,num_chapters,num_volumes,mean,media_type,status,alternative_titles"
+            "list_status{status,score,num_chapters_read,num_volumes_read,is_rereading,updated_at,start_date,finish_date},num_chapters,num_volumes,mean,media_type,status,alternative_titles"
         const val DEFAULT_PAGE_LIMIT = 100
 
         /**

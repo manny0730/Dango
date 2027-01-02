@@ -21,6 +21,9 @@ interface WatchlistDao {
     @Query("SELECT * FROM provider_anime_entries")
     suspend fun getAllEntries(): List<ProviderAnimeEntryEntity>
 
+    @Query("SELECT * FROM provider_anime_entries WHERE mediaTypeKind = :mediaTypeKind")
+    suspend fun getEntriesByMediaType(mediaTypeKind: MediaTypeKind): List<ProviderAnimeEntryEntity>
+
     @Query(
         "SELECT * FROM provider_anime_entries WHERE provider = :provider AND mediaTypeKind = :mediaTypeKind",
     )

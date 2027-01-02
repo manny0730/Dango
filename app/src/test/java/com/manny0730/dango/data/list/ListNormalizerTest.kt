@@ -406,4 +406,70 @@ class ListNormalizerTest {
         assertFalse(MalListApi.isAllowedNextPageUrl("http://api.myanimelist.net/v2/users/@me/mangalist?offset=100"))
         assertFalse(MalListApi.isAllowedNextPageUrl("https://evil.example/v2/users/@me/mangalist"))
     }
+
+    @Test
+    fun malAndAniListNormalization_parsesStartAndFinishDatesAndIgnoresPartialDates() {
+        val malJson = """
+            {
+              "data": [
+                {
+                  "node": { "id": 52991, "title": "Frieren", "num_episodes": 28 },
+                  "list_status": {
+                    "status": "completed",
+                    "score": 9,
+                    "num_episodes_watched": 28,
+                    "start_date": "2026-01-10",
+                    "finish_date": "2026-03"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val malResp = NetworkFactory.sharedJson.decodeFromString(MalAnimeListResponseDto.serializer(), malJson)
+        val malEntity = ListNormalizer.normalizeMalEntry(malResp.data.single())
+        assertEquals("2026-01-10", malEntity.startedAtIso)
+        assertNull(malEntity.completedAtIso)
+
+        val alJson = """
+            {
+              "data": {
+                "MediaListCollection": {
+                  "lists": [
+                    {
+                      "name": "Completed",
+                      "status": "COMPLETED",
+                      "isCustomList": false,
+                      "entries": [
+                        {
+                          "id": 905,
+                          "status": "COMPLETED",
+                          "score": 9.0,
+                          "progress": 28,
+                          "startedAt": { "year": 2026, "month": 1, "day": 10 },
+                          "completedAt": { "year": 2026, "month": 3, "day": 22 },
+                          "media": {
+                            "id": 154587,
+                            "idMal": 52991,
+                            "title": { "romaji": "Sousou no Frieren" },
+                            "episodes": 28
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val alResp = NetworkFactory.sharedJson.decodeFromString(
+            AniListMediaListCollectionResponseDto.serializer(),
+            alJson,
+        )
+        val alEntity = ListNormalizer.normalizeAniListCollection(
+            collection = alResp.data!!.mediaListCollection!!,
+            scoreFormat = AniListScoreFormat.POINT_10_DECIMAL,
+        ).single()
+        assertEquals("2026-01-10", alEntity.startedAtIso)
+        assertEquals("2026-03-22", alEntity.completedAtIso)
+    }
 }

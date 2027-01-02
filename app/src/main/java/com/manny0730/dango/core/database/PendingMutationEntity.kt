@@ -27,6 +27,13 @@ data class PendingMutationEntity(
 )
 
 @Serializable
+enum class DatePatchMode {
+    UNCHANGED,
+    SET,
+    CLEAR,
+}
+
+@Serializable
 sealed interface PendingMutationPayload {
     @Serializable
     @SerialName("upsert")
@@ -37,6 +44,10 @@ sealed interface PendingMutationPayload {
         val scoreNormalized10: Double,
         val scoreRaw: Double,
         val isRewatching: Boolean,
+        val startedAtIso: String? = null,
+        val startedAtMode: DatePatchMode = DatePatchMode.UNCHANGED,
+        val completedAtIso: String? = null,
+        val completedAtMode: DatePatchMode = DatePatchMode.UNCHANGED,
     ) : PendingMutationPayload
 
     @Serializable

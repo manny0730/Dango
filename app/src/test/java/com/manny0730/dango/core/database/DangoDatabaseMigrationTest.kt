@@ -110,6 +110,75 @@ class DangoDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration2To3_addsNullableStartedAndCompletedDateColumnsMatchingSchema3() {
+        val schemaDir = resolveSchemaDirectory()
+        val v2Json = json.parseToJsonElement(File(schemaDir, "2.json").readText()).jsonObject
+        val v3Json = json.parseToJsonElement(File(schemaDir, "3.json").readText()).jsonObject
+
+        val executedSql = mutableListOf<String>()
+        val recordingDb = createRecordingDatabase(executedSql)
+        DangoDatabase.MIGRATION_2_3.migrate(recordingDb)
+
+        assertEquals(
+            listOf(
+                "ALTER TABLE `provider_anime_entries` ADD COLUMN `startedAtIso` TEXT",
+                "ALTER TABLE `provider_anime_entries` ADD COLUMN `completedAtIso` TEXT",
+            ),
+            executedSql.map { it.normalizeSql() },
+        )
+        assertTrue(executedSql.none { it.contains(" DEFAULT ", ignoreCase = true) })
+
+        val v2Fields = v2Json["database"]!!.jsonObject["entities"]!!.jsonArray
+            .first { it.jsonObject["tableName"]!!.jsonPrimitive.content == "provider_anime_entries" }
+            .jsonObject["fields"]!!.jsonArray
+            .map { it.jsonObject["columnName"]!!.jsonPrimitive.content }
+        val v3Entity = v3Json["database"]!!.jsonObject["entities"]!!.jsonArray
+            .first { it.jsonObject["tableName"]!!.jsonPrimitive.content == "provider_anime_entries" }
+            .jsonObject
+        val v3FieldMap = v3Entity["fields"]!!.jsonArray
+            .associateBy { it.jsonObject["columnName"]!!.jsonPrimitive.content }
+
+        // Only the two new nullable TEXT columns were added relative to schema 2.
+        assertEquals(
+            setOf("startedAtIso", "completedAtIso"),
+            v3FieldMap.keys - v2Fields.toSet(),
+        )
+        for (col in listOf("startedAtIso", "completedAtIso")) {
+            val fieldObj = v3FieldMap[col]!!.jsonObject
+            assertEquals("TEXT", fieldObj["affinity"]!!.jsonPrimitive.content)
+            assertFalse(fieldObj["notNull"]?.jsonPrimitive?.content?.toBoolean() == true)
+            assertTrue(fieldObj["defaultValue"] == null)
+        }
+    }
+
+    @Test
+    fun pendingMutationPayload_v2JsonWithoutDateFieldsDeserializesWithUnchangedDefaults() {
+        val legacyV2Json = """
+            {
+              "type": "upsert",
+              "userStatus": "WATCHING",
+              "progress": 5,
+              "progressVolumes": 0,
+              "scoreNormalized10": 8.0,
+              "scoreRaw": 8.0,
+              "isRewatching": false
+            }
+        """.trimIndent()
+
+        val decoded = json.decodeFromString(
+            PendingMutationPayload.serializer(),
+            legacyV2Json,
+        ) as PendingMutationPayload.UpsertEntry
+
+        assertEquals(UnifiedWatchStatus.WATCHING, decoded.userStatus)
+        assertEquals(5, decoded.progress)
+        assertEquals(null, decoded.startedAtIso)
+        assertEquals(DatePatchMode.UNCHANGED, decoded.startedAtMode)
+        assertEquals(null, decoded.completedAtIso)
+        assertEquals(DatePatchMode.UNCHANGED, decoded.completedAtMode)
+    }
+
     private fun resolveSchemaDirectory(): File {
         val relativePath = "schemas/com.manny0730.dango.core.database.DangoDatabase"
         val candidates = listOf(

@@ -6,6 +6,7 @@ import com.manny0730.dango.core.database.PendingMutationEntity
 import com.manny0730.dango.core.database.ProviderAnimeEntryEntity
 import com.manny0730.dango.core.database.UnifiedWatchStatus
 import com.manny0730.dango.core.database.WatchlistDao
+import com.manny0730.dango.core.network.NetworkFactory
 import com.manny0730.dango.core.network.RateLimitException
 import com.manny0730.dango.core.security.AniListSession
 import com.manny0730.dango.core.security.AuthProvider
@@ -24,6 +25,9 @@ import com.manny0730.dango.data.auth.MalUserApi
 import com.manny0730.dango.data.auth.MalUserDto
 import com.manny0730.dango.data.auth.PendingOAuthStore
 import com.manny0730.dango.data.catalog.CatalogMediaItem
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -924,6 +929,104 @@ class WatchlistRepositorySyncTest {
         assertFalse(dao.getLinkMapsByMediaType(MediaTypeKind.ANIME).none { it.providerMediaId == 154587L })
     }
 
+    @Test
+    fun startAndFinishDates_autoStampPreserveRetryMal400AndRollbackOnUndo() = runTest(testDispatcher) {
+        val fixedClock = Clock.fixed(Instant.parse("2027-01-01T15:00:00Z"), ZoneOffset.UTC)
+        val dao = FakeWatchlistDao()
+        val sessionStore = createDualSessionStore()
+        val malApi = FakeMalListApi()
+        val alApi = FakeAniListListApi()
+        val repository = createRepository(
+            dao = dao,
+            sessionStore = sessionStore,
+            malListApi = malApi,
+            aniListListApi = alApi,
+            clock = fixedClock,
+        )
+
+        // 1. Discover Add as PLAN_TO_WATCH leaves dates null and omits date fields on AniList/MAL.
+        val ptwMal = CatalogMediaItem(AuthProvider.MAL, MediaTypeKind.ANIME, 1001L, 1001L, "Plan Show", totalUnits = 12)
+        val ptwAl = CatalogMediaItem(AuthProvider.ANILIST, MediaTypeKind.ANIME, 2001L, 1001L, "Plan Show", totalUnits = 12)
+        assertEquals(
+            MutationDispatchResult.Synced,
+            repository.addCatalogMedia(MediaTypeKind.ANIME, ptwMal, ptwAl, UnifiedWatchStatus.PLAN_TO_WATCH),
+        )
+        assertNull(dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1001L)?.startedAtIso)
+        assertNull(dao.getEntry(AuthProvider.ANILIST, MediaTypeKind.ANIME, 2001L)?.completedAtIso)
+        assertFalse("startedAt" in alApi.savedCalls.last().variables)
+        assertFalse("completedAt" in alApi.savedCalls.last().variables)
+
+        // 2. Increment from PLAN_TO_WATCH (0 -> 1) auto-stamps startedAtIso = 2027-01-01.
+        val ptwReconciled = repository.observeWatchlist(WatchlistMode.MERGED, MediaTypeKind.ANIME)
+            .first()
+            .first { it.displayTitle == "Plan Show" }
+        val (startSnapshot, incResult) = repository.incrementEpisode(ptwReconciled)
+        assertEquals(MutationDispatchResult.Synced, incResult)
+        assertEquals("2027-01-01", dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1001L)?.startedAtIso)
+        assertEquals("2027-01-01", dao.getEntry(AuthProvider.ANILIST, MediaTypeKind.ANIME, 2001L)?.startedAtIso)
+        assertEquals("2027-01-01", malApi.animeUpdateCalls.last().startDate)
+        val alStartWire = NetworkFactory.sharedJson.encodeToString(
+            JsonObject.serializer(),
+            alApi.savedCalls.last().variables,
+        )
+        assertTrue(alStartWire.contains(""""startedAt":{"year":2027,"month":1,"day":1}"""))
+        assertFalse("completedAt" in alApi.savedCalls.last().variables)
+
+        // 3. Undo restores startedAtIso = null locally AND sends explicit null FuzzyDateInput to AniList!
+        assertEquals(MutationDispatchResult.Synced, repository.undoMutation(startSnapshot))
+        assertNull(dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1001L)?.startedAtIso)
+        assertNull(dao.getEntry(AuthProvider.ANILIST, MediaTypeKind.ANIME, 2001L)?.startedAtIso)
+        val alUndoWire = NetworkFactory.sharedJson.encodeToString(
+            JsonObject.serializer(),
+            alApi.savedCalls.last().variables,
+        )
+        assertTrue(
+            "Expected explicit null FuzzyDateInput on undo, got: $alUndoWire",
+            alUndoWire.contains(""""startedAt":{"year":null,"month":null,"day":null}"""),
+        )
+
+        // 4. Discover Add directly as WATCHING stamps startedAtIso = 2027-01-01.
+        val watchMal = CatalogMediaItem(AuthProvider.MAL, MediaTypeKind.ANIME, 1002L, 1002L, "Watch Show", totalUnits = 12)
+        val watchAl = CatalogMediaItem(AuthProvider.ANILIST, MediaTypeKind.ANIME, 2002L, 1002L, "Watch Show", totalUnits = 12)
+        repository.addCatalogMedia(MediaTypeKind.ANIME, watchMal, watchAl, UnifiedWatchStatus.WATCHING)
+        assertEquals("2027-01-01", dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1002L)?.startedAtIso)
+        assertNull(dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1002L)?.completedAtIso)
+
+        // 5. MAL HTTP 400 on date-bearing PATCH retries once omitting date fields and preserves Room dates.
+        malApi.rejectNextDateBearingWith400 = true
+        val malCallsBeforeRetry = malApi.animeUpdateCalls.size
+        val watchItem = repository.observeWatchlist(WatchlistMode.MERGED, MediaTypeKind.ANIME)
+            .first()
+            .first { it.displayTitle == "Watch Show" }
+        val (_, completeResult) = repository.quickMoveStatus(watchItem, UnifiedWatchStatus.COMPLETED)
+        assertEquals(MutationDispatchResult.Synced, completeResult)
+        // First attempt carried finish_date -> 400 -> defensive retry omitted dates -> succeeded!
+        val retrySlice = malApi.animeUpdateCalls.drop(malCallsBeforeRetry)
+        assertEquals(2, retrySlice.size)
+        assertEquals("2027-01-01", retrySlice[0].finishDate)
+        assertNull(retrySlice[1].startDate)
+        assertNull(retrySlice[1].finishDate)
+        // Room still preserves both start and finish dates cleanly.
+        assertEquals("2027-01-01", dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1002L)?.startedAtIso)
+        assertEquals("2027-01-01", dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 1002L)?.completedAtIso)
+
+        // 6. Score-only edit on already COMPLETED preserves dates and omits them from API calls.
+        val completedItem = repository.observeWatchlist(WatchlistMode.MERGED, MediaTypeKind.ANIME)
+            .first()
+            .first { it.displayTitle == "Watch Show" }
+        repository.updateEntry(
+            item = completedItem,
+            status = UnifiedWatchStatus.COMPLETED,
+            progress = 12,
+            scoreNormalized10 = 9.0,
+            isRewatching = false,
+        )
+        assertNull(malApi.animeUpdateCalls.last().startDate)
+        assertNull(malApi.animeUpdateCalls.last().finishDate)
+        assertFalse("startedAt" in alApi.savedCalls.last().variables)
+        assertFalse("completedAt" in alApi.savedCalls.last().variables)
+    }
+
     private fun malItem(id: Long, title: String, episodes: Int, watched: Int) = MalAnimeListItemDto(
         node = MalAnimeNodeDto(
             id = id,
@@ -989,7 +1092,8 @@ class WatchlistRepositorySyncTest {
         sessionStore: SessionStore,
         malListApi: MalListApi = FakeMalListApi(),
         aniListListApi: AniListListApi = FakeAniListListApi(),
-        clockMillis: () -> Long = { 10_000L },
+        clock: Clock = Clock.fixed(Instant.parse("2027-01-01T12:00:00Z"), ZoneOffset.UTC),
+        clockMillis: () -> Long = { clock.millis() },
     ): WatchlistRepository {
         val authRepo = AuthRepository(
             sessionStore = sessionStore,
@@ -1035,11 +1139,20 @@ class WatchlistRepositorySyncTest {
             authRepository = authRepo,
             malListApi = malListApi,
             aniListListApi = aniListListApi,
+            clock = clock,
             clockMillis = clockMillis,
             ioDispatcher = testDispatcher,
             computeDispatcher = testDispatcher,
         )
     }
+
+    private data class AnimeUpdateCall(
+        val animeId: Long,
+        val status: String?,
+        val progress: Int?,
+        val startDate: String?,
+        val finishDate: String?,
+    )
 
     private data class MangaUpdateCall(
         val mangaId: Long,
@@ -1048,6 +1161,8 @@ class WatchlistRepositorySyncTest {
         val score: Int?,
         val numChaptersRead: Int?,
         val numVolumesRead: Int?,
+        val startDate: String?,
+        val finishDate: String?,
     )
 
     private class FakeMalListApi(
@@ -1055,10 +1170,12 @@ class WatchlistRepositorySyncTest {
         private val mangaPages: List<MalMangaListResponseDto> = listOf(MalMangaListResponseDto()),
         private var failFirstWith401: Boolean = false,
         private val failUpdatesWithRateLimitSeconds: Int? = null,
+        var rejectNextDateBearingWith400: Boolean = false,
     ) : MalListApi {
         private var pageIndex = 0
         private var mangaPageIndex = 0
         val updatedCalls = mutableListOf<Pair<Long, Int?>>()
+        val animeUpdateCalls = mutableListOf<AnimeUpdateCall>()
         val mangaUpdatedCalls = mutableListOf<MangaUpdateCall>()
 
         override suspend fun getAnimeList(
@@ -1094,8 +1211,17 @@ class WatchlistRepositorySyncTest {
             isRewatching: Boolean?,
             score: Int?,
             numWatchedEpisodes: Int?,
+            startDate: String?,
+            finishDate: String?,
         ): MalListStatusDto {
             failUpdatesWithRateLimitSeconds?.let { throw RateLimitException(it) }
+            animeUpdateCalls.add(AnimeUpdateCall(animeId, status, numWatchedEpisodes, startDate, finishDate))
+            if (rejectNextDateBearingWith400 && (startDate != null || finishDate != null)) {
+                rejectNextDateBearingWith400 = false
+                throw HttpException(
+                    Response.error<Any>(400, "Bad Request".toResponseBody("text/plain".toMediaType())),
+                )
+            }
             updatedCalls.add(animeId to numWatchedEpisodes)
             return MalListStatusDto(
                 status = status ?: "watching",
@@ -1144,6 +1270,8 @@ class WatchlistRepositorySyncTest {
             score: Int?,
             numChaptersRead: Int?,
             numVolumesRead: Int?,
+            startDate: String?,
+            finishDate: String?,
         ): MalMangaListStatusDto {
             mangaUpdatedCalls.add(
                 MangaUpdateCall(
@@ -1153,6 +1281,8 @@ class WatchlistRepositorySyncTest {
                     score = score,
                     numChaptersRead = numChaptersRead,
                     numVolumesRead = numVolumesRead,
+                    startDate = startDate,
+                    finishDate = finishDate,
                 ),
             )
             return MalMangaListStatusDto(
@@ -1295,6 +1425,11 @@ class WatchlistRepositorySyncTest {
 
         override suspend fun getAllEntries(): List<ProviderAnimeEntryEntity> =
             entriesFlow.value.values.toList()
+
+        override suspend fun getEntriesByMediaType(
+            mediaTypeKind: MediaTypeKind,
+        ): List<ProviderAnimeEntryEntity> =
+            entriesFlow.value.values.filter { it.mediaTypeKind == mediaTypeKind }
 
         override suspend fun getEntriesForProvider(
             provider: AuthProvider,

@@ -17,7 +17,7 @@ class BottomNavMenuStateTest {
     @Test
     fun shellTabs_containStandardTopLevelDestinations() {
         assertEquals(
-            listOf(ShellTab.ANIME, ShellTab.MANGA, ShellTab.DISCOVER),
+            listOf(ShellTab.ANIME, ShellTab.MANGA, ShellTab.SCHEDULE, ShellTab.DISCOVER),
             ShellTab.entries,
         )
     }

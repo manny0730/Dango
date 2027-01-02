@@ -21,8 +21,11 @@ import com.manny0730.dango.data.auth.MalTokenResponseDto
 import com.manny0730.dango.data.auth.MalUserApi
 import com.manny0730.dango.data.auth.MalUserDto
 import com.manny0730.dango.data.auth.PendingOAuthStore
+import com.manny0730.dango.data.catalog.AniListAiringScheduleResponseDto
 import com.manny0730.dango.data.catalog.AniListCatalogApi
 import com.manny0730.dango.data.catalog.AniListCatalogSearchResponseDto
+import com.manny0730.dango.data.catalog.AniListDiscoverAnimeBatchResponseDto
+import com.manny0730.dango.data.catalog.AniListDiscoverMangaBatchResponseDto
 import com.manny0730.dango.data.catalog.AniListMediaDetailResponseDto
 import com.manny0730.dango.data.catalog.CatalogMediaItem
 import com.manny0730.dango.data.catalog.CatalogSearchRepository
@@ -43,7 +46,9 @@ import com.manny0730.dango.data.list.AniListMediaListCollectionResponseDto
 import com.manny0730.dango.data.list.AniListSaveEntryDataDto
 import com.manny0730.dango.data.list.AniListSaveEntryResponseDto
 import com.manny0730.dango.data.list.AniListSavedEntryDto
+import com.manny0730.dango.data.list.DateOverride
 import com.manny0730.dango.data.list.GraphQlVariablesRequest
+import com.manny0730.dango.data.list.LinkedProviderPart
 import com.manny0730.dango.data.list.MalAnimeListItemDto
 import com.manny0730.dango.data.list.MalAnimeListResponseDto
 import com.manny0730.dango.data.list.MalAnimeNodeDto
@@ -53,7 +58,11 @@ import com.manny0730.dango.data.list.MalMangaListItemDto
 import com.manny0730.dango.data.list.MalMangaListResponseDto
 import com.manny0730.dango.data.list.MalMangaListStatusDto
 import com.manny0730.dango.data.list.MalMangaNodeDto
+import com.manny0730.dango.data.list.ReconciledWatchlistItem
 import com.manny0730.dango.data.list.WatchlistRepository
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -242,6 +251,8 @@ class WatchlistViewModelTest {
             assertEquals(UnifiedWatchStatus.COMPLETED, animeDraft.initialStatus)
             assertEquals(10, animeDraft.initialProgress)
             assertEquals(false, animeDraft.initialIsRewatching)
+            assertEquals("2027-01-01", animeDraft.initialStartedAtIso)
+            assertEquals("2027-01-01", animeDraft.initialCompletedAtIso)
             assertTrue(env.malApi.animeUpdates.isEmpty())
             assertEquals(9, env.viewModel.uiState.value.anime.allItems.first { it.groupId == anime9of10.groupId }.effectiveProgress)
 
@@ -429,15 +440,125 @@ class WatchlistViewModelTest {
         )
     }
 
+    @Test
+    fun quickEditSave_explicitClearOverrideBeatsAutoStampingOnCompletion() = runTest(testDispatcher) {
+        val env = createTestEnv(
+            initialAnime = listOf(
+                malAnimeNode(id = 501L, title = "Explicit Clear Show", totalEpisodes = 12, progress = 11),
+            ),
+        )
+        advanceUntilIdle()
+
+        val item = env.viewModel.uiState.value.anime.allItems.single()
+        env.viewModel.onSaveQuickEdit(
+            item = item,
+            status = UnifiedWatchStatus.COMPLETED,
+            progress = 12,
+            progressVolumes = 0,
+            scoreNormalized10 = 8.0,
+            isRewatching = false,
+            startedAtOverride = DateOverride.Clear,
+            completedAtOverride = DateOverride.Clear,
+        )
+        advanceUntilIdle()
+
+        val updated = env.viewModel.uiState.value.anime.allItems.single()
+        assertEquals(UnifiedWatchStatus.COMPLETED, updated.effectiveStatus)
+        assertNull(updated.effectiveStartedAtIso)
+        assertNull(updated.effectiveCompletedAtIso)
+    }
+
+    @Test
+    fun fallbackItemSafeguard_commitsQuickEditAndSplitCourAcrossBothSidesWhenWatchlistIsSingleProvider() =
+        runTest(testDispatcher) {
+            val env = createTestEnv(
+                initialAnime = listOf(
+                    malAnimeNode(id = 601L, title = "Merged Target", totalEpisodes = 12, progress = 8),
+                ),
+                includeAniListSession = true,
+            )
+            advanceUntilIdle()
+
+            // Seed the linked AniList entry in Room even though WatchlistViewModel is in MAL_ONLY mode.
+            val malEntry = env.dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 601L)!!
+            val alEntry = malEntry.copy(
+                provider = AuthProvider.ANILIST,
+                providerMediaId = 1601L,
+                progress = 10,
+            )
+            env.dao.upsertEntry(alEntry)
+
+            val mergedFallbackItem = ReconciledWatchlistItem(
+                groupId = "auto:ANIME:mal:601",
+                mediaTypeKind = MediaTypeKind.ANIME,
+                displayTitle = "Merged Target",
+                coverUrl = null,
+                effectiveStatus = UnifiedWatchStatus.WATCHING,
+                effectiveProgress = 10,
+                effectiveTotalEpisodes = 12,
+                effectiveScoreNormalized10 = 8.0,
+                effectiveIsRewatching = false,
+                updatedAtEpochSec = 100L,
+                primaryDisplayProvider = AuthProvider.ANILIST,
+                malParts = listOf(LinkedProviderPart(malEntry)),
+                anilistParts = listOf(LinkedProviderPart(alEntry)),
+                mismatch = null,
+                isManualOverride = false,
+                isExplicitlyUnlinked = false,
+                hasPendingSync = false,
+                singleSourceProvider = null,
+            )
+
+            // 1. Open QuickEdit via fallback item -> resolves item even though allItems only has single:ANIME:MAL:601.
+            env.viewModel.onOpenQuickEditItem(mergedFallbackItem)
+            assertEquals("auto:ANIME:mal:601", env.viewModel.uiState.value.anime.quickEditItem?.groupId)
+
+            env.viewModel.onSaveQuickEdit(
+                item = mergedFallbackItem,
+                status = UnifiedWatchStatus.COMPLETED,
+                progress = 12,
+                progressVolumes = 0,
+                scoreNormalized10 = 9.0,
+                isRewatching = false,
+            )
+            runCurrent()
+
+            assertEquals(12, env.dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 601L)?.progress)
+            assertEquals(12, env.dao.getEntry(AuthProvider.ANILIST, MediaTypeKind.ANIME, 1601L)?.progress)
+            assertEquals("Saved Merged Target", env.viewModel.uiState.value.statusNotice?.message)
+            advanceUntilIdle()
+
+            // 2. Open SplitCourLinkSheet via fallback item and unlink -> writes unlinked link rows cleanly.
+            env.viewModel.onOpenSplitCourSheetItem(mergedFallbackItem)
+            assertEquals("auto:ANIME:mal:601", env.viewModel.uiState.value.anime.splitCourItem?.groupId)
+            env.viewModel.onUnlinkGroup(mergedFallbackItem)
+            runCurrent()
+            assertNull(env.viewModel.uiState.value.anime.splitCourItem)
+            assertEquals(2, env.dao.getAllLinkMaps().size)
+            assertEquals("Kept unlinked", env.viewModel.uiState.value.statusNotice?.message)
+            advanceUntilIdle()
+
+            // 3. Delete via fallback item -> removes both linked provider entries cleanly.
+            env.viewModel.onOpenQuickEditItem(mergedFallbackItem)
+            env.viewModel.onDeleteEntry(mergedFallbackItem)
+            runCurrent()
+            assertNull(env.dao.getEntry(AuthProvider.MAL, MediaTypeKind.ANIME, 601L))
+            assertNull(env.dao.getEntry(AuthProvider.ANILIST, MediaTypeKind.ANIME, 1601L))
+            assertEquals("Removed Merged Target", env.viewModel.uiState.value.statusNotice?.message)
+            advanceUntilIdle()
+        }
+
     private data class TestEnv(
         val viewModel: WatchlistViewModel,
         val malApi: FakeMalListApi,
+        val dao: InMemoryWatchlistDao,
     )
 
     private fun createTestEnv(
         initialAnime: List<MalAnimeListItemDto> = emptyList(),
         initialManga: List<MalMangaListItemDto> = emptyList(),
         malUpdateGateProvider: (Int) -> CompletableDeferred<Unit>? = { null },
+        includeAniListSession: Boolean = false,
     ): TestEnv {
         val store = FakeSessionStore(
             StoredSessions(
@@ -449,6 +570,15 @@ class WatchlistViewModelTest {
                     expiresAtEpochMillis = 9_999_999_999L,
                     profile = UserProfile(id = 1L, username = "manny0730"),
                 ),
+                anilistSession = if (includeAniListSession) {
+                    AniListSession(
+                        accessToken = "al_access",
+                        expiresAtEpochMillis = 9_999_999_999L,
+                        profile = UserProfile(id = 2L, username = "MannyAL"),
+                    )
+                } else {
+                    null
+                },
             ),
         )
         val dao = InMemoryWatchlistDao()
@@ -490,12 +620,14 @@ class WatchlistViewModelTest {
             aniListClientId = "al_client",
             ioDispatcher = testDispatcher,
         )
+        val fixedClock = Clock.fixed(Instant.parse("2027-01-01T12:00:00Z"), ZoneOffset.UTC)
         val watchlistRepository = WatchlistRepository(
             watchlistDao = dao,
             sessionStore = store,
             authRepository = authRepository,
             malListApi = malApi,
             aniListListApi = aniListApi,
+            clock = fixedClock,
             ioDispatcher = testDispatcher,
             computeDispatcher = testDispatcher,
         )
@@ -573,6 +705,21 @@ class WatchlistViewModelTest {
                     request: GraphQlVariablesRequest,
                 ): AniListCatalogSearchResponseDto = AniListCatalogSearchResponseDto()
 
+                override suspend fun getDiscoverAnimeBatch(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListDiscoverAnimeBatchResponseDto = AniListDiscoverAnimeBatchResponseDto()
+
+                override suspend fun getDiscoverMangaBatch(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListDiscoverMangaBatchResponseDto = AniListDiscoverMangaBatchResponseDto()
+
+                override suspend fun queryAiringSchedules(
+                    authorization: String?,
+                    request: GraphQlVariablesRequest,
+                ): AniListAiringScheduleResponseDto = AniListAiringScheduleResponseDto()
+
                 override suspend fun getMediaDetail(
                     authorization: String?,
                     request: GraphQlVariablesRequest,
@@ -585,8 +732,9 @@ class WatchlistViewModelTest {
             authRepository = authRepository,
             watchlistRepository = watchlistRepository,
             catalogSearchRepository = catalogRepository,
+            clock = fixedClock,
         )
-        return TestEnv(viewModel = viewModel, malApi = malApi)
+        return TestEnv(viewModel = viewModel, malApi = malApi, dao = dao)
     }
 
     private fun malAnimeNode(
@@ -668,6 +816,8 @@ class WatchlistViewModelTest {
             isRewatching: Boolean?,
             score: Int?,
             numWatchedEpisodes: Int?,
+            startDate: String?,
+            finishDate: String?,
         ): MalListStatusDto {
             val callIndex = ++updateCallCount
             animeUpdateStartedProgress += numWatchedEpisodes
@@ -712,6 +862,8 @@ class WatchlistViewModelTest {
             score: Int?,
             numChaptersRead: Int?,
             numVolumesRead: Int?,
+            startDate: String?,
+            finishDate: String?,
         ): MalMangaListStatusDto {
             mangaUpdates += RecordedMalUpdate(
                 mediaId = mangaId,
@@ -793,6 +945,8 @@ class WatchlistViewModelTest {
             entriesFlow.map { list -> list.filter { it.mediaTypeKind == mediaTypeKind } }
 
         override suspend fun getAllEntries(): List<ProviderAnimeEntryEntity> = entriesFlow.value
+        override suspend fun getEntriesByMediaType(mediaTypeKind: MediaTypeKind): List<ProviderAnimeEntryEntity> =
+            entriesFlow.value.filter { it.mediaTypeKind == mediaTypeKind }
         override suspend fun getEntriesForProvider(provider: AuthProvider, mediaTypeKind: MediaTypeKind) =
             entriesFlow.value.filter { it.provider == provider && it.mediaTypeKind == mediaTypeKind }
 

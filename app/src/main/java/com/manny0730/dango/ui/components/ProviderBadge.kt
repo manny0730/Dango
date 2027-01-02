@@ -8,8 +8,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -110,13 +114,18 @@ fun DangoProviderMark(
 /**
  * Top-right Dango identity indicator: shows a single circle-eyed mochi Dango for Single Account
  * Mode (`MAL` or `AniList`) or twin mochi Dangos nestled side-by-side for Merged Mode (`Merged`).
+ *
+ * Single tap opens Profile & Settings; long press opens the compact Account Switcher shortcut.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DangoModeIndicator(
     mode: WatchlistMode,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
+    val haptics = LocalHapticFeedback.current
     val drawableRes = when (mode) {
         WatchlistMode.MAL_ONLY -> R.drawable.ic_dango_single_mal
         WatchlistMode.ANILIST_ONLY -> R.drawable.ic_dango_single_anilist
@@ -129,13 +138,27 @@ fun DangoModeIndicator(
     }
     val iconWidth = if (mode == WatchlistMode.MERGED) 44.dp else 26.dp
     val openCd = stringResource(R.string.account_switcher_open_cd, label)
+    val clickLabel = stringResource(R.string.account_switcher_open_action_label)
+    val longClickLabel = stringResource(R.string.account_switcher_quick_switch_label)
+    val indicatorShape = MaterialTheme.shapes.medium
 
     Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
+        shape = indicatorShape,
         color = Color.Transparent,
         modifier = modifier
             .heightIn(min = 48.dp)
+            .clip(indicatorShape)
+            .combinedClickable(
+                onClickLabel = clickLabel,
+                onLongClickLabel = if (onLongClick != null) longClickLabel else null,
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                },
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = openCd
             },

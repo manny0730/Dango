@@ -28,6 +28,7 @@ class CatalogSearchRepository(
     private val malCatalogApi: MalCatalogApi,
     private val aniListCatalogApi: AniListCatalogApi,
     private val malClientId: String,
+    private val includeAdultContentProvider: suspend () -> Boolean = { false },
     private val clock: Clock = Clock.systemDefaultZone(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -40,6 +41,7 @@ class CatalogSearchRepository(
     private data class DiscoverBrowseCacheKey(
         val effectiveCatalogProvider: AuthProvider,
         val mediaTypeKind: MediaTypeKind,
+        val includeAdultContent: Boolean,
     )
 
     private val detailCache = ConcurrentHashMap<DetailCacheKey, MediaOverviewDetail>()
@@ -53,10 +55,12 @@ class CatalogSearchRepository(
     fun getCachedDiscoverBrowseFeed(
         mode: WatchlistMode,
         mediaTypeKind: MediaTypeKind,
+        includeAdultContent: Boolean = false,
     ): DiscoverBrowseFeed? {
         val key = DiscoverBrowseCacheKey(
             effectiveCatalogProvider = discoverProviderForMode(mode),
             mediaTypeKind = mediaTypeKind,
+            includeAdultContent = includeAdultContent,
         )
         return discoverBrowseCache[key]
     }
@@ -65,12 +69,14 @@ class CatalogSearchRepository(
         mode: WatchlistMode,
         mediaTypeKind: MediaTypeKind,
         forceRefresh: Boolean = false,
-        includeNsfwMal: Boolean = true,
+        includeAdultContent: Boolean? = null,
     ): DiscoverBrowseResult = withContext(ioDispatcher) {
+        val effectiveAdult = includeAdultContent ?: includeAdultContentProvider()
         val effectiveProvider = discoverProviderForMode(mode)
         val cacheKey = DiscoverBrowseCacheKey(
             effectiveCatalogProvider = effectiveProvider,
             mediaTypeKind = mediaTypeKind,
+            includeAdultContent = effectiveAdult,
         )
         if (!forceRefresh) {
             discoverBrowseCache[cacheKey]?.let { cached ->
@@ -79,8 +85,8 @@ class CatalogSearchRepository(
         }
 
         val result = when (effectiveProvider) {
-            AuthProvider.ANILIST -> fetchAniListDiscoverBrowse(mediaTypeKind)
-            AuthProvider.MAL -> fetchMalDiscoverBrowse(mediaTypeKind, includeNsfwMal)
+            AuthProvider.ANILIST -> fetchAniListDiscoverBrowse(mediaTypeKind, effectiveAdult)
+            AuthProvider.MAL -> fetchMalDiscoverBrowse(mediaTypeKind, effectiveAdult)
         }
         if (result is DiscoverBrowseResult.Success) {
             discoverBrowseCache[cacheKey] = result.feed
@@ -122,11 +128,12 @@ class CatalogSearchRepository(
         provider: AuthProvider,
         mediaTypeKind: MediaTypeKind,
         query: String,
-        includeNsfwMal: Boolean = true,
+        includeAdultContent: Boolean? = null,
     ): CatalogSearchResult = withContext(ioDispatcher) {
+        val effectiveAdult = includeAdultContent ?: includeAdultContentProvider()
         when (provider) {
-            AuthProvider.MAL -> searchMal(mediaTypeKind, query, includeNsfwMal)
-            AuthProvider.ANILIST -> searchAniList(mediaTypeKind, query)
+            AuthProvider.MAL -> searchMal(mediaTypeKind, query, effectiveAdult)
+            AuthProvider.ANILIST -> searchAniList(mediaTypeKind, query, effectiveAdult)
         }
     }
 
@@ -154,6 +161,21 @@ class CatalogSearchRepository(
     }
 
     /**
+     * Synchronously peeks [detailCache] for an already-fetched overview detail matching [item] so
+     * popups like Watch Memory can render cached broadcast season on frame 0 without flicker.
+     */
+    fun getCachedOverviewDetail(
+        item: ReconciledWatchlistItem,
+        mode: WatchlistMode?,
+    ): MediaOverviewDetail? {
+        val targets = overviewDetailTargets(item, mode)
+        for ((provider, mediaId) in targets) {
+            detailCache[DetailCacheKey(provider, item.mediaTypeKind, mediaId)]?.let { return it }
+        }
+        return null
+    }
+
+    /**
      * Fetches rich overview details for a tracked watchlist item.
      * In Merged Mode, prefers AniList when linked (for airing countdowns and structured metadata)
      * and falls back automatically to MAL if AniList fails or is rate-limited.
@@ -163,23 +185,7 @@ class CatalogSearchRepository(
         mode: WatchlistMode?,
         forceRefresh: Boolean = false,
     ): MediaDetailResult {
-        val malId = item.malParts.firstOrNull()?.entry?.providerMediaId
-        val alId = item.anilistParts.firstOrNull()?.entry?.providerMediaId
-
-        val targets: List<Pair<AuthProvider, Long>> = when (mode) {
-            WatchlistMode.MAL_ONLY -> listOfNotNull(
-                malId?.let { AuthProvider.MAL to it },
-            )
-
-            WatchlistMode.ANILIST_ONLY -> listOfNotNull(
-                alId?.let { AuthProvider.ANILIST to it },
-            )
-
-            WatchlistMode.MERGED, null -> buildList {
-                if (alId != null) add(AuthProvider.ANILIST to alId)
-                if (malId != null) add(AuthProvider.MAL to malId)
-            }
-        }
+        val targets = overviewDetailTargets(item, mode)
 
         if (targets.isEmpty()) {
             return MediaDetailResult.NetworkError(
@@ -209,6 +215,33 @@ class CatalogSearchRepository(
         )
     }
 
+    private fun overviewDetailTargets(
+        item: ReconciledWatchlistItem,
+        mode: WatchlistMode?,
+    ): List<Pair<AuthProvider, Long>> {
+        val malId = item.malParts.firstOrNull()?.entry?.providerMediaId
+        val alId = item.anilistParts.firstOrNull()?.entry?.providerMediaId
+
+        return when (mode) {
+            WatchlistMode.MAL_ONLY -> listOfNotNull(
+                malId?.let { AuthProvider.MAL to it },
+            )
+
+            WatchlistMode.ANILIST_ONLY -> listOfNotNull(
+                alId?.let { AuthProvider.ANILIST to it },
+            )
+
+            WatchlistMode.MERGED, null -> buildList {
+                if (alId != null) add(AuthProvider.ANILIST to alId)
+                if (malId != null) add(AuthProvider.MAL to malId)
+            }
+        }
+    }
+
+    fun clearDiscoverBrowseCache() {
+        discoverBrowseCache.clear()
+    }
+
     fun clearCache() {
         detailCache.clear()
         discoverBrowseCache.clear()
@@ -216,6 +249,7 @@ class CatalogSearchRepository(
 
     private suspend fun fetchAniListDiscoverBrowse(
         mediaTypeKind: MediaTypeKind,
+        includeAdultContent: Boolean,
     ): DiscoverBrowseResult {
         val authorization = sessionStore.currentSessions().anilistSession
             ?.accessToken
@@ -223,91 +257,99 @@ class CatalogSearchRepository(
             ?.let { "Bearer $it" }
 
         return try {
-            val shelves = coroutineScope {
-                when (mediaTypeKind) {
-                    MediaTypeKind.ANIME -> {
-                        val seasonWindow = SeasonCalculator.currentSeason(clock)
-                        val seasonalDeferred = async {
-                            queryAniListPage(
-                                authorization = authorization,
-                                mediaTypeKind = MediaTypeKind.ANIME,
-                                request = GraphQlVariablesRequest(
-                                    query = AniListCatalogApi.CURRENT_SEASON_ANIME_QUERY,
-                                    variables = buildJsonObject {
-                                        put("season", seasonWindow.season.aniListName)
-                                        put("seasonYear", seasonWindow.year)
-                                        put("page", 1)
-                                        put("perPage", AniListCatalogApi.DEFAULT_BROWSE_PER_PAGE)
-                                    },
-                                ),
-                            )
-                        }
-                        val trendingDeferred = async {
-                            queryAniListPage(
-                                authorization = authorization,
-                                mediaTypeKind = MediaTypeKind.ANIME,
-                                request = GraphQlVariablesRequest(
-                                    query = AniListCatalogApi.TRENDING_MEDIA_QUERY,
-                                    variables = buildJsonObject {
-                                        put("type", MediaTypeKind.ANIME.name)
-                                        put("page", 1)
-                                        put("perPage", AniListCatalogApi.DEFAULT_BROWSE_PER_PAGE)
-                                    },
-                                ),
-                            )
-                        }
-                        listOf(
-                            DiscoverShelf(
-                                kind = DiscoverShelfKind.CURRENT_SEASON,
-                                items = seasonalDeferred.await(),
-                                seasonWindow = seasonWindow,
-                            ),
-                            DiscoverShelf(
-                                kind = DiscoverShelfKind.TRENDING_NOW,
-                                items = trendingDeferred.await(),
-                            ),
+            val shelves = when (mediaTypeKind) {
+                MediaTypeKind.ANIME -> {
+                    val seasonWindow = SeasonCalculator.currentSeason(clock)
+                    val response = aniListCatalogApi.getDiscoverAnimeBatch(
+                        authorization = authorization,
+                        request = GraphQlVariablesRequest(
+                            query = AniListCatalogApi.DISCOVER_ANIME_BATCH_QUERY,
+                            variables = buildJsonObject {
+                                put("season", seasonWindow.season.aniListName)
+                                put("seasonYear", seasonWindow.year)
+                                if (!includeAdultContent) {
+                                    put("isAdult", false)
+                                }
+                            },
+                        ),
+                    )
+                    val firstError = response.errors?.firstOrNull()
+                    if (firstError != null) {
+                        throw AniListGraphQlStatusException(
+                            status = firstError.status,
+                            message = firstError.message ?: "AniList GraphQL error",
                         )
                     }
+                    val data = response.data
+                    listOf(
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.CURRENT_SEASON,
+                            items = mapAniListPage(data?.currentSeason, MediaTypeKind.ANIME),
+                            seasonWindow = seasonWindow,
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TRENDING_NOW,
+                            items = mapAniListPage(data?.trending, MediaTypeKind.ANIME),
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TOP_10_AIRING,
+                            items = mapAniListPage(data?.topAiring, MediaTypeKind.ANIME)
+                                .take(AniListCatalogApi.TOP_10_PER_PAGE),
+                            showRankBadges = true,
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TOP_10_UPCOMING,
+                            items = mapAniListPage(data?.topUpcoming, MediaTypeKind.ANIME)
+                                .take(AniListCatalogApi.TOP_10_PER_PAGE),
+                            showRankBadges = true,
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.JUST_ADDED,
+                            items = mapAniListJustAddedPage(data?.justAdded, MediaTypeKind.ANIME),
+                        ),
+                    )
+                }
 
-                    MediaTypeKind.MANGA -> {
-                        val trendingDeferred = async {
-                            queryAniListPage(
-                                authorization = authorization,
-                                mediaTypeKind = MediaTypeKind.MANGA,
-                                request = GraphQlVariablesRequest(
-                                    query = AniListCatalogApi.TRENDING_MEDIA_QUERY,
-                                    variables = buildJsonObject {
-                                        put("type", MediaTypeKind.MANGA.name)
-                                        put("page", 1)
-                                        put("perPage", AniListCatalogApi.DEFAULT_BROWSE_PER_PAGE)
-                                    },
-                                ),
-                            )
-                        }
-                        val popularReleasingDeferred = async {
-                            queryAniListPage(
-                                authorization = authorization,
-                                mediaTypeKind = MediaTypeKind.MANGA,
-                                request = GraphQlVariablesRequest(
-                                    query = AniListCatalogApi.POPULAR_RELEASING_MANGA_QUERY,
-                                    variables = buildJsonObject {
-                                        put("page", 1)
-                                        put("perPage", AniListCatalogApi.DEFAULT_BROWSE_PER_PAGE)
-                                    },
-                                ),
-                            )
-                        }
-                        listOf(
-                            DiscoverShelf(
-                                kind = DiscoverShelfKind.TRENDING_NOW,
-                                items = trendingDeferred.await(),
-                            ),
-                            DiscoverShelf(
-                                kind = DiscoverShelfKind.POPULAR_RELEASING,
-                                items = popularReleasingDeferred.await(),
-                            ),
+                MediaTypeKind.MANGA -> {
+                    val response = aniListCatalogApi.getDiscoverMangaBatch(
+                        authorization = authorization,
+                        request = GraphQlVariablesRequest(
+                            query = AniListCatalogApi.DISCOVER_MANGA_BATCH_QUERY,
+                            variables = buildJsonObject {
+                                if (!includeAdultContent) {
+                                    put("isAdult", false)
+                                }
+                            },
+                        ),
+                    )
+                    val firstError = response.errors?.firstOrNull()
+                    if (firstError != null) {
+                        throw AniListGraphQlStatusException(
+                            status = firstError.status,
+                            message = firstError.message ?: "AniList GraphQL error",
                         )
                     }
+                    val data = response.data
+                    listOf(
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TRENDING_NOW,
+                            items = mapAniListPage(data?.trending, MediaTypeKind.MANGA),
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.POPULAR_RELEASING,
+                            items = mapAniListPage(data?.popularReleasing, MediaTypeKind.MANGA),
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TOP_10_RATED,
+                            items = mapAniListPage(data?.topRated, MediaTypeKind.MANGA)
+                                .take(AniListCatalogApi.TOP_10_PER_PAGE),
+                            showRankBadges = true,
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.JUST_ADDED,
+                            items = mapAniListJustAddedPage(data?.justAdded, MediaTypeKind.MANGA),
+                        ),
+                    )
                 }
             }
             DiscoverBrowseResult.Success(
@@ -340,27 +382,25 @@ class CatalogSearchRepository(
         }
     }
 
-    private suspend fun queryAniListPage(
-        authorization: String?,
+    private fun mapAniListPage(
+        page: AniListCatalogPageDto?,
         mediaTypeKind: MediaTypeKind,
-        request: GraphQlVariablesRequest,
-    ): List<CatalogMediaItem> {
-        val response = aniListCatalogApi.searchMedia(
-            authorization = authorization,
-            request = request,
-        )
-        val firstError = response.errors?.firstOrNull()
-        if (firstError != null) {
-            throw AniListGraphQlStatusException(
-                status = firstError.status,
-                message = firstError.message ?: "AniList GraphQL error",
-            )
-        }
-        return response.data?.page?.media
-            .orEmpty()
-            .map { CatalogDtoMapper.fromAniListMedia(it, mediaTypeKind) }
-            .distinctBy { it.providerMediaId }
-    }
+    ): List<CatalogMediaItem> = page?.media
+        .orEmpty()
+        .map { CatalogDtoMapper.fromAniListMedia(it, mediaTypeKind) }
+        .distinctBy { it.providerMediaId }
+
+    private fun mapAniListJustAddedPage(
+        page: AniListCatalogPageDto?,
+        mediaTypeKind: MediaTypeKind,
+    ): List<CatalogMediaItem> = page?.media
+        .orEmpty()
+        .asSequence()
+        .filter(CatalogDtoMapper::isValidJustAddedCandidate)
+        .map { CatalogDtoMapper.fromAniListMedia(it, mediaTypeKind) }
+        .distinctBy { it.providerMediaId }
+        .take(AniListCatalogApi.DEFAULT_BROWSE_PER_PAGE)
+        .toList()
 
     private suspend fun fetchMalDiscoverBrowse(
         mediaTypeKind: MediaTypeKind,
@@ -384,12 +424,13 @@ class CatalogSearchRepository(
                             .map { CatalogDtoMapper.fromMalAnimeNode(it.node) }
                             .distinctBy { it.providerMediaId }
                     }
-                    val airingDeferred = async {
+                    val popularDeferred = async {
                         val response = executeMalCatalogCall { authorization, clientId ->
                             malCatalogApi.getAnimeRanking(
                                 authorization = authorization,
                                 clientId = clientId,
-                                rankingType = MalCatalogApi.ANIME_RANKING_AIRING,
+                                rankingType = MalCatalogApi.ANIME_RANKING_POPULAR,
+                                limit = MalCatalogApi.DEFAULT_BROWSE_LIMIT,
                                 nsfw = includeNsfwMal,
                             )
                         }
@@ -397,6 +438,38 @@ class CatalogSearchRepository(
                             .map { CatalogDtoMapper.fromMalAnimeNode(it.node) }
                             .distinctBy { it.providerMediaId }
                     }
+                    val airingDeferred = async {
+                        val response = executeMalCatalogCall { authorization, clientId ->
+                            malCatalogApi.getAnimeRanking(
+                                authorization = authorization,
+                                clientId = clientId,
+                                rankingType = MalCatalogApi.ANIME_RANKING_AIRING,
+                                limit = MalCatalogApi.TOP_10_LIMIT,
+                                nsfw = includeNsfwMal,
+                            )
+                        }
+                        response.data
+                            .map { CatalogDtoMapper.fromMalAnimeNode(it.node) }
+                            .distinctBy { it.providerMediaId }
+                            .take(MalCatalogApi.TOP_10_LIMIT)
+                    }
+                    val upcomingDeferred = async {
+                        val response = executeMalCatalogCall { authorization, clientId ->
+                            malCatalogApi.getAnimeRanking(
+                                authorization = authorization,
+                                clientId = clientId,
+                                rankingType = MalCatalogApi.ANIME_RANKING_UPCOMING,
+                                limit = MalCatalogApi.TOP_10_LIMIT,
+                                nsfw = includeNsfwMal,
+                            )
+                        }
+                        response.data
+                            .map { CatalogDtoMapper.fromMalAnimeNode(it.node) }
+                            .distinctBy { it.providerMediaId }
+                            .take(MalCatalogApi.TOP_10_LIMIT)
+                    }
+                    // MAL v2 has no newest-added (ID_DESC) sort; omit Just Added cleanly so all
+                    // cards stay backed by verified MAL IDs.
                     listOf(
                         DiscoverShelf(
                             kind = DiscoverShelfKind.CURRENT_SEASON,
@@ -404,8 +477,18 @@ class CatalogSearchRepository(
                             seasonWindow = seasonWindow,
                         ),
                         DiscoverShelf(
-                            kind = DiscoverShelfKind.TOP_AIRING,
+                            kind = DiscoverShelfKind.TRENDING_NOW,
+                            items = popularDeferred.await(),
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TOP_10_AIRING,
                             items = airingDeferred.await(),
+                            showRankBadges = true,
+                        ),
+                        DiscoverShelf(
+                            kind = DiscoverShelfKind.TOP_10_UPCOMING,
+                            items = upcomingDeferred.await(),
+                            showRankBadges = true,
                         ),
                     )
                 }
@@ -417,6 +500,7 @@ class CatalogSearchRepository(
                                 authorization = authorization,
                                 clientId = clientId,
                                 rankingType = MalCatalogApi.MANGA_RANKING_POPULAR,
+                                limit = MalCatalogApi.DEFAULT_BROWSE_LIMIT,
                                 nsfw = includeNsfwMal,
                             )
                         }
@@ -424,18 +508,20 @@ class CatalogSearchRepository(
                             .map { CatalogDtoMapper.fromMalMangaNode(it.node) }
                             .distinctBy { it.providerMediaId }
                     }
-                    val topRankedDeferred = async {
+                    val top10RatedDeferred = async {
                         val response = executeMalCatalogCall { authorization, clientId ->
                             malCatalogApi.getMangaRanking(
                                 authorization = authorization,
                                 clientId = clientId,
                                 rankingType = MalCatalogApi.MANGA_RANKING_ALL,
+                                limit = MalCatalogApi.TOP_10_LIMIT,
                                 nsfw = includeNsfwMal,
                             )
                         }
                         response.data
                             .map { CatalogDtoMapper.fromMalMangaNode(it.node) }
                             .distinctBy { it.providerMediaId }
+                            .take(MalCatalogApi.TOP_10_LIMIT)
                     }
                     listOf(
                         DiscoverShelf(
@@ -443,8 +529,9 @@ class CatalogSearchRepository(
                             items = popularDeferred.await(),
                         ),
                         DiscoverShelf(
-                            kind = DiscoverShelfKind.TOP_RANKED,
-                            items = topRankedDeferred.await(),
+                            kind = DiscoverShelfKind.TOP_10_RATED,
+                            items = top10RatedDeferred.await(),
+                            showRankBadges = true,
                         ),
                     )
                 }
@@ -532,6 +619,7 @@ class CatalogSearchRepository(
     private suspend fun searchAniList(
         mediaTypeKind: MediaTypeKind,
         rawQuery: String,
+        includeAdultContent: Boolean,
     ): CatalogSearchResult {
         val sanitized = CatalogQuerySanitizer.sanitizeAniListQuery(rawQuery)
             ?: return CatalogSearchResult.QueryTooShort
@@ -549,6 +637,9 @@ class CatalogSearchRepository(
                     put("type", mediaTypeKind.name)
                     put("page", 1)
                     put("perPage", AniListCatalogApi.DEFAULT_SEARCH_PER_PAGE)
+                    if (!includeAdultContent) {
+                        put("isAdult", false)
+                    }
                 },
             )
             val response = aniListCatalogApi.searchMedia(

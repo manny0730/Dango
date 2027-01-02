@@ -44,6 +44,13 @@ data class AniListMediaListGroupDto(
 )
 
 @Serializable
+data class AniListDateDto(
+    val year: Int? = null,
+    val month: Int? = null,
+    val day: Int? = null,
+)
+
+@Serializable
 data class AniListMediaListEntryDto(
     val id: Long,
     val status: String,
@@ -51,6 +58,8 @@ data class AniListMediaListEntryDto(
     val progress: Int = 0,
     val progressVolumes: Int = 0,
     val updatedAt: Long = 0L,
+    val startedAt: AniListDateDto? = null,
+    val completedAt: AniListDateDto? = null,
     val media: AniListMediaDto,
 )
 
@@ -108,6 +117,8 @@ data class AniListSavedEntryDto(
     val progress: Int = 0,
     val progressVolumes: Int? = null,
     val updatedAt: Long = 0L,
+    val startedAt: AniListDateDto? = null,
+    val completedAt: AniListDateDto? = null,
 )
 
 @Serializable

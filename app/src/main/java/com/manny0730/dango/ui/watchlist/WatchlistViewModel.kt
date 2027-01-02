@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.manny0730.dango.core.database.MediaTypeKind
 import com.manny0730.dango.core.database.UnifiedWatchStatus
+import com.manny0730.dango.core.preferences.InMemoryUserPreferencesStore
+import com.manny0730.dango.core.preferences.SavedWatchlistCategory
+import com.manny0730.dango.core.preferences.UserPreferencesStore
 import com.manny0730.dango.core.security.AuthProvider
 import com.manny0730.dango.core.security.StoredSessions
 import com.manny0730.dango.data.auth.AuthRepository
@@ -14,14 +17,18 @@ import com.manny0730.dango.data.catalog.CatalogSearchRepository
 import com.manny0730.dango.data.catalog.CatalogSearchResult
 import com.manny0730.dango.data.catalog.MediaDetailResult
 import com.manny0730.dango.data.list.AniListScoreFormat
+import com.manny0730.dango.data.list.DateOverride
 import com.manny0730.dango.data.list.MutationDispatchResult
 import com.manny0730.dango.data.list.MutationUndoSnapshot
 import com.manny0730.dango.data.list.ReconciledWatchlistItem
 import com.manny0730.dango.data.list.SyncOutcome
+import com.manny0730.dango.data.list.WatchDateRules
 import com.manny0730.dango.data.list.WatchlistDisplayHelpers
 import com.manny0730.dango.data.list.WatchlistMode
 import com.manny0730.dango.data.list.WatchlistRepository
 import com.manny0730.dango.data.list.WatchlistSortOption
+import java.time.Clock
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -45,6 +52,8 @@ class WatchlistViewModel(
     private val authRepository: AuthRepository,
     private val watchlistRepository: WatchlistRepository,
     private val catalogSearchRepository: CatalogSearchRepository,
+    private val userPreferencesStore: UserPreferencesStore = InMemoryUserPreferencesStore(),
+    private val clock: Clock = Clock.systemDefaultZone(),
     private val inlineUndoTimeoutMillis: Long = INLINE_UNDO_TIMEOUT_MILLIS,
     private val tombstoneTimeoutMillis: Long = TOMBSTONE_TIMEOUT_MILLIS,
     private val statusNoticeTimeoutMillis: Long = STATUS_NOTICE_TIMEOUT_MILLIS,
@@ -60,12 +69,33 @@ class WatchlistViewModel(
     private val inlineUndoJobs = mutableMapOf<Pair<MediaTypeKind, String>, Job>()
     private val tombstoneJobs = mutableMapOf<Pair<MediaTypeKind, String>, Job>()
     private val itemMutationQueues = mutableMapOf<Pair<MediaTypeKind, String>, ItemMutationQueue>()
+    private val userModifiedCategory = mutableSetOf<MediaTypeKind>()
+    private val userModifiedSort = mutableSetOf<MediaTypeKind>()
     private var statusNoticeJob: Job? = null
     private var overviewDetailJob: Job? = null
     private var currentSignature: SessionSyncSignature? = null
     private var uiEventSequence: Long = 0L
 
     init {
+        viewModelScope.launch {
+            val startupPrefs = userPreferencesStore.awaitLoaded()
+            applyStartupDefaults(startupPrefs)
+        }
+
+        viewModelScope.launch {
+            userPreferencesStore.preferences
+                .map { it.titleLanguage to it.autoStampDates }
+                .distinctUntilChanged()
+                .collect { (titleLanguage, autoStampDates) ->
+                    _uiState.update { current ->
+                        current.copy(
+                            titleLanguage = titleLanguage,
+                            autoStampDates = autoStampDates,
+                        )
+                    }
+                }
+        }
+
         viewModelScope.launch {
             authRepository.sessions
                 .map { sessions ->
@@ -172,6 +202,7 @@ class WatchlistViewModel(
     }
 
     fun onSelectStatus(kind: MediaTypeKind, status: UnifiedWatchStatus) {
+        userModifiedCategory.add(kind)
         clearTombstones(kind)
         updateMediaState(kind) {
             it.copy(
@@ -179,12 +210,26 @@ class WatchlistViewModel(
                 isShowingAll = false,
             )
         }
+        val saved = SavedWatchlistCategory.fromSelection(isShowingAll = false, status = status)
+        viewModelScope.launch {
+            when (kind) {
+                MediaTypeKind.ANIME -> userPreferencesStore.setLastAnimeCategory(saved)
+                MediaTypeKind.MANGA -> userPreferencesStore.setLastMangaCategory(saved)
+            }
+        }
     }
 
     fun onSelectAll(kind: MediaTypeKind) {
+        userModifiedCategory.add(kind)
         clearTombstones(kind)
         updateMediaState(kind) {
             it.copy(isShowingAll = true)
+        }
+        viewModelScope.launch {
+            when (kind) {
+                MediaTypeKind.ANIME -> userPreferencesStore.setLastAnimeCategory(SavedWatchlistCategory.ALL)
+                MediaTypeKind.MANGA -> userPreferencesStore.setLastMangaCategory(SavedWatchlistCategory.ALL)
+            }
         }
     }
 
@@ -194,13 +239,20 @@ class WatchlistViewModel(
     }
 
     fun onSelectSort(kind: MediaTypeKind, sortOption: WatchlistSortOption) {
+        userModifiedSort.add(kind)
+        val sanitizedSort = WatchlistDisplayHelpers.effectiveSortOption(
+            selected = sortOption,
+            mode = _uiState.value.stateFor(kind).mode,
+            mediaTypeKind = kind,
+        )
         updateMediaState(kind) { current ->
-            val sanitizedSort = WatchlistDisplayHelpers.effectiveSortOption(
-                selected = sortOption,
-                mode = current.mode,
-                mediaTypeKind = kind,
-            )
             current.copy(sortOption = sanitizedSort)
+        }
+        viewModelScope.launch {
+            when (kind) {
+                MediaTypeKind.ANIME -> userPreferencesStore.setLastAnimeSort(sanitizedSort)
+                MediaTypeKind.MANGA -> userPreferencesStore.setLastMangaSort(sanitizedSort)
+            }
         }
     }
 
@@ -231,10 +283,18 @@ class WatchlistViewModel(
             total > 0 &&
             latestItem.effectiveStatus != UnifiedWatchStatus.COMPLETED &&
             nextProgress >= total
+        val prefs = userPreferencesStore.preferences.value
 
-        // Intercept the final episode/chapter before writing so the user can review rating and
-        // confirm Completed in a single atomic sync call without accidental completions.
-        if (hitsFinalUnit) {
+        // Intercept the final episode/chapter before writing when autoCompleteOnMax is enabled
+        // so the user can review rating and confirm Completed in a single atomic sync call.
+        if (hitsFinalUnit && prefs.autoCompleteOnMax) {
+            val (prefillStart, prefillFinish) = WatchDateRules.prefillDatesForMaxCompletion(
+                existingStartedAt = latestItem.effectiveStartedAtIso,
+                existingCompletedAt = latestItem.effectiveCompletedAtIso,
+                isRewatching = latestItem.effectiveIsRewatching,
+                todayIso = LocalDate.now(clock).toString(),
+                autoStampDates = prefs.autoStampDates,
+            )
             updateMediaState(kind) { current ->
                 current.copy(
                     quickEditDraft = QuickEditDraft(
@@ -242,6 +302,8 @@ class WatchlistViewModel(
                         initialStatus = UnifiedWatchStatus.COMPLETED,
                         initialProgress = total,
                         initialIsRewatching = false,
+                        initialStartedAtIso = prefillStart,
+                        initialCompletedAtIso = prefillFinish,
                     ),
                 )
             }
@@ -362,6 +424,17 @@ class WatchlistViewModel(
         updateMediaState(kind) { it.copy(quickEditDraft = QuickEditDraft(groupId = groupId)) }
     }
 
+    fun onOpenQuickEditItem(item: ReconciledWatchlistItem) {
+        updateMediaState(item.mediaTypeKind) {
+            it.copy(
+                quickEditDraft = QuickEditDraft(
+                    groupId = item.groupId,
+                    fallbackItem = item,
+                ),
+            )
+        }
+    }
+
     fun onDismissQuickEdit(kind: MediaTypeKind) {
         updateMediaState(kind) { it.copy(quickEditDraft = null) }
     }
@@ -373,16 +446,22 @@ class WatchlistViewModel(
         progressVolumes: Int,
         scoreNormalized10: Double,
         isRewatching: Boolean,
+        startedAtOverride: DateOverride = DateOverride.Auto,
+        completedAtOverride: DateOverride = DateOverride.Auto,
     ) {
         val kind = item.mediaTypeKind
         val listState = _uiState.value.stateFor(kind)
-        val latestItem = listState.allItems.firstOrNull { it.groupId == item.groupId } ?: item
+        val inWatchlist = listState.allItems.firstOrNull { it.groupId == item.groupId }
+        val latestItem = inWatchlist
+            ?: listState.quickEditDraft?.fallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: item
 
         clearInlineUndo(kind, latestItem.groupId)
         updateMediaState(kind) { it.copy(quickEditDraft = null) }
 
         val preEditSnapshot = buildSnapshotFromItem(latestItem)
-        val leavesCurrentList = !listState.isShowingAll &&
+        val leavesCurrentList = inWatchlist != null &&
+            !listState.isShowingAll &&
             latestItem.effectiveStatus == listState.selectedStatus &&
             status != listState.selectedStatus
 
@@ -400,7 +479,7 @@ class WatchlistViewModel(
                 isRemoval = false,
                 snapshot = preEditSnapshot,
             )
-        } else {
+        } else if (inWatchlist != null) {
             showOrExtendInlineUndo(
                 kind = kind,
                 groupId = latestItem.groupId,
@@ -408,6 +487,8 @@ class WatchlistViewModel(
                 currentProgress = progress,
                 burstCount = 1,
             )
+        } else {
+            postStatusNotice("Saved ${latestItem.displayTitle}")
         }
 
         enqueueSerializedEntryUpdate(
@@ -418,13 +499,19 @@ class WatchlistViewModel(
             scoreNormalized10 = scoreNormalized10,
             isRewatching = isRewatching,
             undoDescription = latestItem.displayTitle,
+            startedAtOverride = startedAtOverride,
+            completedAtOverride = completedAtOverride,
         )
     }
 
     fun onDeleteEntry(item: ReconciledWatchlistItem) {
         val kind = item.mediaTypeKind
         val listState = _uiState.value.stateFor(kind)
-        val latestItem = listState.allItems.firstOrNull { it.groupId == item.groupId } ?: item
+        val inWatchlist = listState.allItems.firstOrNull { it.groupId == item.groupId }
+        val latestItem = inWatchlist
+            ?: listState.quickEditDraft?.fallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: listState.splitCourFallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: item
 
         cancelLinkSearch(kind)
         clearInlineUndo(kind, latestItem.groupId)
@@ -432,19 +519,24 @@ class WatchlistViewModel(
             it.copy(
                 quickEditDraft = null,
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
 
         val preDeleteSnapshot = buildSnapshotFromItem(latestItem, wasDelete = true)
-        showTombstone(
-            kind = kind,
-            listState = listState,
-            groupId = latestItem.groupId,
-            message = "Removed",
-            isRemoval = true,
-            snapshot = preDeleteSnapshot,
-        )
+        if (inWatchlist != null) {
+            showTombstone(
+                kind = kind,
+                listState = listState,
+                groupId = latestItem.groupId,
+                message = "Removed",
+                isRemoval = true,
+                snapshot = preDeleteSnapshot,
+            )
+        } else {
+            postStatusNotice("Removed ${latestItem.displayTitle}")
+        }
 
         val queue = mutationQueueFor(kind, latestItem.groupId)
         val epoch = queue.nextEpoch()
@@ -512,6 +604,19 @@ class WatchlistViewModel(
             it.copy(
                 quickEditDraft = null,
                 splitCourGroupId = groupId,
+                splitCourFallbackItem = null,
+                linkCatalogSearch = LinkCatalogSearchUiState(),
+            )
+        }
+    }
+
+    fun onOpenSplitCourSheetItem(item: ReconciledWatchlistItem) {
+        cancelLinkSearch(item.mediaTypeKind)
+        updateMediaState(item.mediaTypeKind) {
+            it.copy(
+                quickEditDraft = null,
+                splitCourGroupId = item.groupId,
+                splitCourFallbackItem = item,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
@@ -522,6 +627,7 @@ class WatchlistViewModel(
         updateMediaState(kind) {
             it.copy(
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
@@ -631,13 +737,17 @@ class WatchlistViewModel(
     ) {
         val kind = item.mediaTypeKind
         val listState = _uiState.value.stateFor(kind)
-        val latestItem = listState.allItems.firstOrNull { it.groupId == item.groupId } ?: item
+        val inWatchlist = listState.allItems.firstOrNull { it.groupId == item.groupId }
+        val latestItem = inWatchlist
+            ?: listState.splitCourFallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: item
 
         cancelLinkSearch(kind)
         clearInlineUndo(kind, latestItem.groupId)
         updateMediaState(kind) {
             it.copy(
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
@@ -669,7 +779,8 @@ class WatchlistViewModel(
 
         val preSnapshot = buildSnapshotFromItem(latestItem)
         val sourceLabel = if (sourceProvider == AuthProvider.MAL) "MAL" else "AniList"
-        val leavesCurrentList = !listState.isShowingAll &&
+        val leavesCurrentList = inWatchlist != null &&
+            !listState.isShowingAll &&
             latestItem.effectiveStatus == listState.selectedStatus &&
             targetStatus != listState.selectedStatus
 
@@ -683,13 +794,15 @@ class WatchlistViewModel(
                 snapshot = preSnapshot,
             )
         } else {
-            showOrExtendInlineUndo(
-                kind = kind,
-                groupId = latestItem.groupId,
-                snapshot = preSnapshot,
-                currentProgress = targetProgress,
-                burstCount = 1,
-            )
+            if (inWatchlist != null) {
+                showOrExtendInlineUndo(
+                    kind = kind,
+                    groupId = latestItem.groupId,
+                    snapshot = preSnapshot,
+                    currentProgress = targetProgress,
+                    burstCount = 1,
+                )
+            }
             postStatusNotice("Synced to $sourceLabel")
         }
 
@@ -705,15 +818,22 @@ class WatchlistViewModel(
     }
 
     fun onUnlinkGroup(item: ReconciledWatchlistItem) {
-        cancelLinkSearch(item.mediaTypeKind)
-        updateMediaState(item.mediaTypeKind) {
+        val kind = item.mediaTypeKind
+        val listState = _uiState.value.stateFor(kind)
+        val latestItem = listState.allItems.firstOrNull { it.groupId == item.groupId }
+            ?: listState.splitCourFallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: item
+
+        cancelLinkSearch(kind)
+        updateMediaState(kind) {
             it.copy(
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
         viewModelScope.launch {
-            watchlistRepository.unlinkGroup(item)
+            watchlistRepository.unlinkGroup(latestItem)
             postStatusNotice("Kept unlinked")
         }
     }
@@ -725,20 +845,27 @@ class WatchlistViewModel(
         primaryDisplayProvider: AuthProvider,
         catalogAdditions: List<CatalogMediaItem> = emptyList(),
     ) {
-        cancelLinkSearch(item.mediaTypeKind)
-        updateMediaState(item.mediaTypeKind) {
+        val kind = item.mediaTypeKind
+        val listState = _uiState.value.stateFor(kind)
+        val latestItem = listState.allItems.firstOrNull { it.groupId == item.groupId }
+            ?: listState.splitCourFallbackItem?.takeIf { it.groupId == item.groupId }
+            ?: item
+
+        cancelLinkSearch(kind)
+        updateMediaState(kind) {
             it.copy(
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
         viewModelScope.launch {
             val dispatchResult = watchlistRepository.saveSplitCourChain(
-                existingGroupIds = listOf(item.groupId),
+                existingGroupIds = listOf(latestItem.groupId),
                 malPartIds = malPartIds,
                 anilistPartIds = anilistPartIds,
                 primaryDisplayProvider = primaryDisplayProvider,
-                mediaTypeKind = item.mediaTypeKind,
+                mediaTypeKind = latestItem.mediaTypeKind,
                 catalogAdditions = catalogAdditions,
             )
             val baseMessage = if (catalogAdditions.isNotEmpty()) {
@@ -758,6 +885,7 @@ class WatchlistViewModel(
         updateMediaState(kind) {
             it.copy(
                 splitCourGroupId = null,
+                splitCourFallbackItem = null,
                 linkCatalogSearch = LinkCatalogSearchUiState(),
             )
         }
@@ -1066,6 +1194,8 @@ class WatchlistViewModel(
         scoreNormalized10: Double,
         isRewatching: Boolean,
         undoDescription: String,
+        startedAtOverride: DateOverride = DateOverride.Auto,
+        completedAtOverride: DateOverride = DateOverride.Auto,
     ) {
         val queue = mutationQueueFor(item.mediaTypeKind, item.groupId)
         val epoch = queue.nextEpoch()
@@ -1084,6 +1214,8 @@ class WatchlistViewModel(
                         isRewatching = isRewatching,
                         progressVolumes = progressVolumes,
                         undoDescription = undoDescription,
+                        startedAtOverride = startedAtOverride,
+                        completedAtOverride = completedAtOverride,
                     ).second
                 }
             }
@@ -1459,6 +1591,54 @@ class WatchlistViewModel(
         }
     }
 
+    private fun applyStartupDefaults(prefs: com.manny0730.dango.core.preferences.UserPreferences) {
+        val animeCategory = prefs.resolveStartupAnimeCategory()
+        val animeSort = prefs.resolveStartupAnimeSort()
+        val mangaCategory = prefs.resolveStartupMangaCategory()
+        val mangaSort = prefs.resolveStartupMangaSort()
+
+        _uiState.update { current ->
+            val updatedAnime = current.anime.let { state ->
+                val withCategory = if (MediaTypeKind.ANIME !in userModifiedCategory) {
+                    val statusOrNull = animeCategory.toStatusOrNull()
+                    state.copy(
+                        selectedStatus = statusOrNull ?: state.selectedStatus,
+                        isShowingAll = statusOrNull == null,
+                    )
+                } else {
+                    state
+                }
+                if (MediaTypeKind.ANIME !in userModifiedSort) {
+                    withCategory.copy(sortOption = animeSort)
+                } else {
+                    withCategory
+                }
+            }
+            val updatedManga = current.manga.let { state ->
+                val withCategory = if (MediaTypeKind.MANGA !in userModifiedCategory) {
+                    val statusOrNull = mangaCategory.toStatusOrNull()
+                    state.copy(
+                        selectedStatus = statusOrNull ?: state.selectedStatus,
+                        isShowingAll = statusOrNull == null,
+                    )
+                } else {
+                    state
+                }
+                if (MediaTypeKind.MANGA !in userModifiedSort) {
+                    withCategory.copy(sortOption = mangaSort)
+                } else {
+                    withCategory
+                }
+            }
+            current.copy(
+                anime = updatedAnime,
+                manga = updatedManga,
+                titleLanguage = prefs.titleLanguage,
+                autoStampDates = prefs.autoStampDates,
+            )
+        }
+    }
+
     private fun applySessionSignature(
         current: MediaListUiState,
         sig: SessionSyncSignature,
@@ -1477,20 +1657,17 @@ class WatchlistViewModel(
             tombstones = emptyList(),
             quickEditDraft = null,
             splitCourGroupId = null,
+            splitCourFallbackItem = null,
             linkCatalogSearch = LinkCatalogSearchUiState(),
         )
     } else {
         current.copy(
             mode = sig.mode,
-            sortOption = WatchlistDisplayHelpers.effectiveSortOption(
-                selected = current.sortOption,
-                mode = sig.mode,
-                mediaTypeKind = current.mediaTypeKind,
-            ),
             aniListScoreFormat = sig.aniListScoreFormat,
             inlineUndos = if (modeChanged) emptyMap() else current.inlineUndos,
             tombstones = if (modeChanged) emptyList() else current.tombstones,
             quickEditDraft = if (modeChanged) null else current.quickEditDraft,
+            splitCourFallbackItem = if (modeChanged) null else current.splitCourFallbackItem,
         )
     }
 
@@ -1578,6 +1755,7 @@ class WatchlistViewModel(
             authRepository: AuthRepository,
             watchlistRepository: WatchlistRepository,
             catalogSearchRepository: CatalogSearchRepository,
+            userPreferencesStore: UserPreferencesStore = InMemoryUserPreferencesStore(),
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1585,6 +1763,7 @@ class WatchlistViewModel(
                     authRepository = authRepository,
                     watchlistRepository = watchlistRepository,
                     catalogSearchRepository = catalogSearchRepository,
+                    userPreferencesStore = userPreferencesStore,
                 ) as T
             }
         }

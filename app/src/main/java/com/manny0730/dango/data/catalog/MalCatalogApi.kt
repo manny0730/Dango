@@ -81,8 +81,11 @@ interface MalCatalogApi {
     companion object {
         const val DEFAULT_SEARCH_LIMIT = 20
         const val DEFAULT_BROWSE_LIMIT = 20
+        const val TOP_10_LIMIT = 10
         const val SEASON_SORT_USERS = "anime_num_list_users"
         const val ANIME_RANKING_AIRING = "airing"
+        const val ANIME_RANKING_UPCOMING = "upcoming"
+        const val ANIME_RANKING_POPULAR = "bypopularity"
         const val MANGA_RANKING_POPULAR = "bypopularity"
         const val MANGA_RANKING_ALL = "all"
 
