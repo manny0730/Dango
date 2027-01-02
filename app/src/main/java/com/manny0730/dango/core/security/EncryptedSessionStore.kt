@@ -26,7 +26,11 @@ interface SessionStore {
 
     suspend fun saveAniListSession(session: AniListSession, makeActive: Boolean = true)
 
+    suspend fun updateAniListScoreFormat(scoreFormat: String)
+
     suspend fun setActiveProvider(provider: AuthProvider)
+
+    suspend fun setMergedMode(enabled: Boolean)
 
     suspend fun clearSession(provider: AuthProvider)
 }
@@ -97,10 +101,32 @@ class EncryptedSessionStore(
         }
     }
 
+    override suspend fun updateAniListScoreFormat(scoreFormat: String) {
+        dataStore.updateData { current ->
+            val existing = current.anilistSession ?: return@updateData current
+            if (existing.profile.scoreFormat == scoreFormat) return@updateData current
+            current.copy(
+                anilistSession = existing.copy(
+                    profile = existing.profile.copy(scoreFormat = scoreFormat),
+                ),
+            )
+        }
+    }
+
     override suspend fun setActiveProvider(provider: AuthProvider) {
         dataStore.updateData { current ->
             if (!current.isConnected(provider)) return@updateData current
-            current.copy(activeProvider = provider)
+            current.copy(
+                activeProvider = provider,
+                isMergedMode = false,
+            )
+        }
+    }
+
+    override suspend fun setMergedMode(enabled: Boolean) {
+        dataStore.updateData { current ->
+            val nextMerged = enabled && current.hasBothSessions
+            current.copy(isMergedMode = nextMerged)
         }
     }
 
@@ -110,11 +136,13 @@ class EncryptedSessionStore(
                 AuthProvider.MAL -> current.copy(
                     malSession = null,
                     activeProvider = if (current.anilistSession != null) AuthProvider.ANILIST else null,
+                    isMergedMode = false,
                 )
 
                 AuthProvider.ANILIST -> current.copy(
                     anilistSession = null,
                     activeProvider = if (current.malSession != null) AuthProvider.MAL else null,
+                    isMergedMode = false,
                 )
             }
         }

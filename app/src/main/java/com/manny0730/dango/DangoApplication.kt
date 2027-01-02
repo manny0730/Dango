@@ -25,7 +25,7 @@ class DangoApplication : Application(), SingletonImageLoader.Factory {
                     ),
                 )
             }
-            .crossfade(true)
+            .crossfade(false)
             .build()
     }
 }

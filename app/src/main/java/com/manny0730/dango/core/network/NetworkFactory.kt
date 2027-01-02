@@ -4,8 +4,14 @@ import com.manny0730.dango.BuildConfig
 import com.manny0730.dango.data.auth.AniListApi
 import com.manny0730.dango.data.auth.MalAuthApi
 import com.manny0730.dango.data.auth.MalUserApi
+import com.manny0730.dango.data.catalog.AniListCatalogApi
+import com.manny0730.dango.data.catalog.MalCatalogApi
+import com.manny0730.dango.data.list.AniListListApi
+import com.manny0730.dango.data.list.MalListApi
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -71,6 +77,18 @@ object NetworkFactory {
     fun createAniListApi(okHttpClient: OkHttpClient): AniListApi =
         createRetrofit(ANILIST_GRAPHQL_BASE_URL, okHttpClient).create(AniListApi::class.java)
 
+    fun createMalListApi(okHttpClient: OkHttpClient): MalListApi =
+        createRetrofit(MAL_API_BASE_URL, okHttpClient).create(MalListApi::class.java)
+
+    fun createAniListListApi(okHttpClient: OkHttpClient): AniListListApi =
+        createRetrofit(ANILIST_GRAPHQL_BASE_URL, okHttpClient).create(AniListListApi::class.java)
+
+    fun createMalCatalogApi(okHttpClient: OkHttpClient): MalCatalogApi =
+        createRetrofit(MAL_API_BASE_URL, okHttpClient).create(MalCatalogApi::class.java)
+
+    fun createAniListCatalogApi(okHttpClient: OkHttpClient): AniListCatalogApi =
+        createRetrofit(ANILIST_GRAPHQL_BASE_URL, okHttpClient).create(AniListCatalogApi::class.java)
+
     private fun createRetrofit(baseUrl: String, okHttpClient: OkHttpClient): Retrofit {
         val jsonMediaType = "application/json; charset=UTF-8".toMediaType()
         return Retrofit.Builder()
@@ -91,17 +109,49 @@ object NetworkFactory {
     }
 
     private class AniListRateLimitInterceptor : Interceptor {
+        private val remainingRequests = AtomicInteger(Int.MAX_VALUE)
+        private val resetAtEpochMillis = AtomicLong(0L)
+
         override fun intercept(chain: Interceptor.Chain): Response {
+            val remaining = remainingRequests.get()
+            val resetMillis = resetAtEpochMillis.get()
+            val now = System.currentTimeMillis()
+            if (remaining <= PROACTIVE_THROTTLE_THRESHOLD && resetMillis > now) {
+                val delayMillis = (resetMillis - now).coerceAtMost(MAX_PROACTIVE_DELAY_MILLIS)
+                if (delayMillis > 0L) {
+                    try {
+                        Thread.sleep(delayMillis)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                }
+            }
+
             val response = chain.proceed(chain.request())
+
+            response.header("X-RateLimit-Remaining")?.toIntOrNull()?.let { headerRemaining ->
+                remainingRequests.set(headerRemaining)
+            }
+            response.header("X-RateLimit-Reset")?.toLongOrNull()?.let { resetEpochSec ->
+                resetAtEpochMillis.set(resetEpochSec * 1000L)
+            }
+
             if (response.code == 429) {
                 val retryAfter = response.header("Retry-After")
                     ?.toIntOrNull()
                     ?.coerceIn(1, MAX_RETRY_AFTER_SECONDS)
                     ?: DEFAULT_RETRY_AFTER_SECONDS
+                remainingRequests.set(0)
+                resetAtEpochMillis.set(System.currentTimeMillis() + (retryAfter * 1000L))
                 response.close()
                 throw RateLimitException(retryAfter)
             }
             return response
+        }
+
+        private companion object {
+            const val PROACTIVE_THROTTLE_THRESHOLD = 2
+            const val MAX_PROACTIVE_DELAY_MILLIS = 3_000L
         }
     }
 }

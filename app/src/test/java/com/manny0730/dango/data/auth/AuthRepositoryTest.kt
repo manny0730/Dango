@@ -145,27 +145,57 @@ class AuthRepositoryTest {
     @Test
     fun signOut_wipesOnlyTargetProviderAndFallsBackCleanly() = runTest(testDispatcher) {
         val store = FakeSessionStore()
-        val repository = createRepository(store = store)
+        val wipedProviders = mutableListOf<AuthProvider>()
+        val repository = createRepository(
+            store = store,
+            onProviderSignedOut = { wipedProviders.add(it) },
+        )
 
         repository.prepareAuth(AuthProvider.MAL)
         repository.handleCallbackUri("dango://auth/mal?code=c1&state=fixed_state")
         repository.prepareAuth(AuthProvider.ANILIST)
         repository.handleCallbackUri("dango://auth/anilist#access_token=al_jwt&expires_in=3600")
-        repository.switchActiveProvider(AuthProvider.MAL)
+        repository.setMergedMode(true)
 
-        assertEquals(AuthProvider.MAL, store.currentSessions().activeProvider)
+        assertTrue(store.currentSessions().effectiveMergedMode)
 
         repository.signOut(AuthProvider.MAL)
         val afterMalSignOut = store.currentSessions()
         assertNull(afterMalSignOut.malSession)
         assertEquals("al_jwt", afterMalSignOut.anilistSession?.accessToken)
         assertEquals(AuthProvider.ANILIST, afterMalSignOut.activeProvider)
+        assertFalse(afterMalSignOut.effectiveMergedMode)
+        assertEquals(listOf(AuthProvider.MAL), wipedProviders)
 
         repository.signOut(AuthProvider.ANILIST)
         val afterBothSignOut = store.currentSessions()
         assertNull(afterBothSignOut.malSession)
         assertNull(afterBothSignOut.anilistSession)
         assertNull(afterBothSignOut.activeProvider)
+        assertEquals(listOf(AuthProvider.MAL, AuthProvider.ANILIST), wipedProviders)
+    }
+
+    @Test
+    fun mergedMode_requiresBothSessionsAndDisablesWhenSwitchingSingleProvider() = runTest(testDispatcher) {
+        val store = FakeSessionStore()
+        val repository = createRepository(store = store)
+
+        repository.prepareAuth(AuthProvider.MAL)
+        repository.handleCallbackUri("dango://auth/mal?code=c1&state=fixed_state")
+
+        // Cannot enable merged mode with only one account connected.
+        repository.setMergedMode(true)
+        assertFalse(store.currentSessions().effectiveMergedMode)
+
+        repository.prepareAuth(AuthProvider.ANILIST)
+        repository.handleCallbackUri("dango://auth/anilist#access_token=al_jwt&expires_in=3600")
+
+        repository.setMergedMode(true)
+        assertTrue(store.currentSessions().effectiveMergedMode)
+
+        repository.switchActiveProvider(AuthProvider.MAL)
+        assertFalse(store.currentSessions().effectiveMergedMode)
+        assertEquals(AuthProvider.MAL, store.currentSessions().activeProvider)
     }
 
     @Test
@@ -197,6 +227,7 @@ class AuthRepositoryTest {
         malAuthApi: FakeMalAuthApi = FakeMalAuthApi(),
         malUserApi: FakeMalUserApi = FakeMalUserApi(),
         aniListApi: FakeAniListApi = FakeAniListApi(),
+        onProviderSignedOut: suspend (AuthProvider) -> Unit = {},
         clockMillis: () -> Long = { 1_000_000L },
     ): AuthRepository = AuthRepository(
         sessionStore = store,
@@ -214,6 +245,7 @@ class AuthRepositoryTest {
         },
         malClientId = "mal_client_test",
         aniListClientId = "9999",
+        onProviderSignedOut = onProviderSignedOut,
         clockMillis = clockMillis,
         ioDispatcher = testDispatcher,
     )
@@ -260,11 +292,26 @@ class AuthRepositoryTest {
             state.value = current.copy(activeProvider = nextActive, anilistSession = session)
         }
 
+        override suspend fun updateAniListScoreFormat(scoreFormat: String) {
+            val current = state.value
+            val existing = current.anilistSession ?: return
+            state.value = current.copy(
+                anilistSession = existing.copy(
+                    profile = existing.profile.copy(scoreFormat = scoreFormat),
+                ),
+            )
+        }
+
         override suspend fun setActiveProvider(provider: AuthProvider) {
             val current = state.value
             if (current.isConnected(provider)) {
-                state.value = current.copy(activeProvider = provider)
+                state.value = current.copy(activeProvider = provider, isMergedMode = false)
             }
+        }
+
+        override suspend fun setMergedMode(enabled: Boolean) {
+            val current = state.value
+            state.value = current.copy(isMergedMode = enabled && current.hasBothSessions)
         }
 
         override suspend fun clearSession(provider: AuthProvider) {
@@ -273,11 +320,13 @@ class AuthRepositoryTest {
                 AuthProvider.MAL -> current.copy(
                     malSession = null,
                     activeProvider = if (current.anilistSession != null) AuthProvider.ANILIST else null,
+                    isMergedMode = false,
                 )
 
                 AuthProvider.ANILIST -> current.copy(
                     anilistSession = null,
                     activeProvider = if (current.malSession != null) AuthProvider.MAL else null,
+                    isMergedMode = false,
                 )
             }
         }

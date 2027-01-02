@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,19 +41,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.size.Size
 import com.manny0730.dango.R
 import com.manny0730.dango.core.security.AuthProvider
+import com.manny0730.dango.data.list.WatchlistMode
 import com.manny0730.dango.ui.auth.AuthErrorUi
 import com.manny0730.dango.ui.theme.DangoTheme
 
@@ -85,84 +85,77 @@ fun providerAccentColor(provider: AuthProvider): Color = when (provider) {
     AuthProvider.ANILIST -> DangoTheme.extendedColors.anilistAccent
 }
 
+/**
+ * Renders the swappable mochi-blob provider mark (`ic_provider_mal` or `ic_provider_anilist`)
+ * without tint overrides so exported Illustrator vector drawables swap in cleanly.
+ */
 @Composable
-fun ProviderPill(
+fun DangoProviderMark(
     provider: AuthProvider,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
+    width: Dp = 40.dp,
+    height: Dp = 30.dp,
 ) {
-    val containerColor = providerContainerColor(provider)
-    val contentColor = providerOnContainerColor(provider)
-    val accentColor = providerAccentColor(provider)
+    val drawableRes = when (provider) {
+        AuthProvider.MAL -> R.drawable.ic_provider_mal
+        AuthProvider.ANILIST -> R.drawable.ic_provider_anilist
+    }
+    Image(
+        painter = painterResource(drawableRes),
+        contentDescription = null,
+        modifier = modifier.size(width = width, height = height),
+    )
+}
+
+/**
+ * Top-right Dango identity indicator: shows a single circle-eyed mochi Dango for Single Account
+ * Mode (`MAL` or `AniList`) or twin mochi Dangos nestled side-by-side for Merged Mode (`Merged`).
+ */
+@Composable
+fun DangoModeIndicator(
+    mode: WatchlistMode,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val drawableRes = when (mode) {
+        WatchlistMode.MAL_ONLY -> R.drawable.ic_dango_single_mal
+        WatchlistMode.ANILIST_ONLY -> R.drawable.ic_dango_single_anilist
+        WatchlistMode.MERGED -> R.drawable.ic_dango_merged
+    }
+    val label = when (mode) {
+        WatchlistMode.MAL_ONLY -> stringResource(R.string.provider_mal_short)
+        WatchlistMode.ANILIST_ONLY -> stringResource(R.string.provider_anilist_short)
+        WatchlistMode.MERGED -> stringResource(R.string.mode_merged)
+    }
+    val iconWidth = if (mode == WatchlistMode.MERGED) 44.dp else 26.dp
+    val openCd = stringResource(R.string.account_switcher_open_cd, label)
 
     Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = contentColor,
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        color = Color.Transparent,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = openCd
+            },
     ) {
         Row(
-            modifier = Modifier.padding(
-                horizontal = if (compact) 8.dp else 10.dp,
-                vertical = if (compact) 3.dp else 4.dp,
-            ),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(accentColor),
+            Image(
+                painter = painterResource(drawableRes),
+                contentDescription = null,
+                modifier = Modifier.size(width = iconWidth, height = 20.dp),
             )
             Text(
-                text = if (compact) providerShortName(provider) else providerDisplayName(provider),
-                style = MaterialTheme.typography.labelSmall,
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-fun AccountAvatar(
-    username: String,
-    avatarUrl: String?,
-    provider: AuthProvider,
-    modifier: Modifier = Modifier,
-    size: Dp = 36.dp,
-) {
-    val context = LocalContext.current
-    val pixelSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
-    val initial = remember(username) {
-        username.trim().firstOrNull()?.uppercase() ?: "D"
-    }
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(providerContainerColor(provider)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = initial,
-            style = MaterialTheme.typography.labelLarge,
-            color = providerOnContainerColor(provider),
-        )
-        if (!avatarUrl.isNullOrBlank()) {
-            val request = remember(avatarUrl, pixelSize) {
-                ImageRequest.Builder(context)
-                    .data(avatarUrl)
-                    .size(Size(pixelSize, pixelSize))
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = stringResource(R.string.avatar_cd, username),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                softWrap = false,
             )
         }
     }
@@ -180,22 +173,22 @@ fun AuthErrorBanner(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ErrorOutline,
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                 )
                 Text(
                     text = message,
@@ -210,6 +203,7 @@ fun AuthErrorBanner(
             ) {
                 TextButton(
                     onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ),
@@ -220,6 +214,7 @@ fun AuthErrorBanner(
                     Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalButton(
                         onClick = { onRetry(retryProvider) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
@@ -305,8 +300,8 @@ fun SessionBootstrapSkeleton(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -321,73 +316,46 @@ fun SessionBootstrapSkeleton(modifier: Modifier = Modifier) {
                 )
                 ShimmerBox(
                     modifier = Modifier
-                        .width(116.dp)
-                        .height(44.dp),
+                        .width(92.dp)
+                        .height(36.dp),
                     shape = CircleShape,
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            ShimmerBox(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(148.dp),
-                shape = MaterialTheme.shapes.large,
-            )
-            ShimmerBox(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
-                shape = MaterialTheme.shapes.large,
-            )
-            ShimmerBox(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
-                shape = MaterialTheme.shapes.large,
-            )
+            repeat(4) {
+                ShimmerBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp),
+                    shape = MaterialTheme.shapes.medium,
+                )
+            }
         }
     }
 }
 
-@Preview(name = "Provider Badges Light", showBackground = true)
+@Preview(name = "Dango Indicators Light", showBackground = true)
 @Preview(
-    name = "Provider Badges Dark",
+    name = "Dango Indicators Dark",
     showBackground = true,
     uiMode = Configuration.UI_MODE_NIGHT_YES,
 )
 @Composable
-private fun ProviderComponentsPreview() {
+private fun DangoIndicatorsPreview() {
     DangoTheme(dynamicColor = false) {
         Surface(color = MaterialTheme.colorScheme.surface) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProviderPill(provider = AuthProvider.MAL)
-                    ProviderPill(provider = AuthProvider.ANILIST)
-                    ProviderPill(provider = AuthProvider.MAL, compact = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DangoModeIndicator(mode = WatchlistMode.MAL_ONLY, onClick = {})
+                    DangoModeIndicator(mode = WatchlistMode.ANILIST_ONLY, onClick = {})
+                    DangoModeIndicator(mode = WatchlistMode.MERGED, onClick = {})
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AccountAvatar(
-                        username = "Manny",
-                        avatarUrl = null,
-                        provider = AuthProvider.MAL,
-                    )
-                    AccountAvatar(
-                        username = "Sakura",
-                        avatarUrl = null,
-                        provider = AuthProvider.ANILIST,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DangoProviderMark(provider = AuthProvider.MAL)
+                    DangoProviderMark(provider = AuthProvider.ANILIST)
                 }
-                AuthErrorBanner(
-                    error = AuthErrorUi.StateMismatch(AuthProvider.MAL),
-                    onRetry = {},
-                    onDismiss = {},
-                )
             }
         }
     }

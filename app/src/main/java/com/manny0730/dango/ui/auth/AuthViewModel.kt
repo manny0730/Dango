@@ -190,15 +190,42 @@ class AuthViewModel(
     fun onSwitchProvider(provider: AuthProvider) {
         val state = _uiState.value
         if (state.accountFor(provider) == null) return
-        val wasAlreadyActive = state.activeProvider == provider
+        val wasAlreadySingleActive = !state.effectiveMergedMode && state.activeProvider == provider
 
-        _uiState.update { it.copy(isAccountSwitcherVisible = false) }
-        if (wasAlreadyActive) return
+        if (wasAlreadySingleActive) {
+            _uiState.update { it.copy(isAccountSwitcherVisible = false) }
+            return
+        }
+
+        // Optimistically update UI state so the top-right Dango indicator switches on the same
+        // frame while EncryptedSessionStore atomically persists activeProvider + isMergedMode=false.
+        _uiState.update {
+            it.copy(
+                activeProvider = provider,
+                isMergedMode = false,
+                isAccountSwitcherVisible = false,
+            )
+        }
 
         viewModelScope.launch {
             authRepository.switchActiveProvider(provider)
             _effects.emit(
                 AuthEffect.ShowSnackbar(AuthSnackbarMessage.SwitchedProvider(provider)),
+            )
+        }
+    }
+
+    fun onToggleMergedMode(enabled: Boolean) {
+        val state = _uiState.value
+        if (!state.canUseMergedMode) return
+        if (state.effectiveMergedMode == enabled) return
+
+        _uiState.update { it.copy(isMergedMode = enabled) }
+
+        viewModelScope.launch {
+            authRepository.setMergedMode(enabled)
+            _effects.emit(
+                AuthEffect.ShowSnackbar(AuthSnackbarMessage.MergedModeChanged(enabled)),
             )
         }
     }
@@ -263,6 +290,7 @@ class AuthViewModel(
             current.copy(
                 isLoadingSessions = false,
                 activeProvider = active,
+                isMergedMode = sessions.effectiveMergedMode,
                 malAccount = malUi,
                 anilistAccount = anilistUi,
                 isAccountSwitcherVisible = if (active == null) {

@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="112dp"
+    android:height="52dp"
+    android:viewportWidth="112"
+    android:viewportHeight="52">
+    <!-- Dedicated Onboarding hero mark placeholder; swap directly with exported Illustrator SVG -->
+    <path
+        android:fillColor="#2E51A2"
+        android:pathData="M31,7 C47.2,7 58,20.8 58,35.6 C58,44.8 49.9,47.5 31,47.5 C12.1,47.5 4,44.8 4,35.6 C4,20.8 14.8,7 31,7 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22.5,26.2 A3.5,3.5 0 1,0 22.5,33.2 A3.5,3.5 0 1,0 22.5,26.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39.5,26.2 A3.5,3.5 0 1,0 39.5,33.2 A3.5,3.5 0 1,0 39.5,26.2 Z" />
+    <path
+        android:fillColor="#02A9FF"
+        android:pathData="M81,7 C97.2,7 108,20.8 108,35.6 C108,44.8 99.9,47.5 81,47.5 C62.1,47.5 54,44.8 54,35.6 C54,20.8 64.8,7 81,7 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.5,26.2 A3.5,3.5 0 1,0 72.5,33.2 A3.5,3.5 0 1,0 72.5,26.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M89.5,26.2 A3.5,3.5 0 1,0 89.5,33.2 A3.5,3.5 0 1,0 89.5,26.2 Z" />
+</vector>

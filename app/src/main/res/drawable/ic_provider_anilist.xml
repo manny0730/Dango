@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="36dp"
+    android:viewportWidth="48"
+    android:viewportHeight="36">
+    <!-- Smooth mochi-blob silhouette (AniList cyan #02A9FF) -->
+    <path
+        android:fillColor="#02A9FF"
+        android:pathData="M24,3 C37.2,3 46,13.2 46,24.2 C46,31.0 39.4,33 24,33 C8.6,33 2,31.0 2,24.2 C2,13.2 10.8,3 24,3 Z" />
+    <!-- Centered crisp AL lettering -->
+    <path
+        android:pathData="M15.5,25.5 L19.5,15.5 L23.5,25.5 M17.0,22.5 L22.0,22.5 M26.5,15.5 L26.5,25.5 L32.5,25.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.2" />
+</vector>

@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="30dp"
+    android:viewportWidth="40"
+    android:viewportHeight="30">
+    <!-- Smooth mochi-blob silhouette (MAL blue #2E51A2) -->
+    <path
+        android:fillColor="#2E51A2"
+        android:pathData="M20,4 C30.2,4 37,12.2 37,21 C37,26.4 31.8,28 20,28 C8.2,28 3,26.4 3,21 C3,12.2 9.8,4 20,4 Z" />
+    <!-- Two crisp circular eyes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14.5,15.3 A2.2,2.2 0 1,0 14.5,19.7 A2.2,2.2 0 1,0 14.5,15.3 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M25.5,15.3 A2.2,2.2 0 1,0 25.5,19.7 A2.2,2.2 0 1,0 25.5,15.3 Z" />
+</vector>

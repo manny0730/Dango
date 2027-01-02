@@ -30,9 +30,16 @@ data class StoredSessions(
     val activeProvider: AuthProvider? = null,
     val malSession: MalSession? = null,
     val anilistSession: AniListSession? = null,
+    val isMergedMode: Boolean = false,
 ) {
     val hasAnySession: Boolean
         get() = malSession != null || anilistSession != null
+
+    val hasBothSessions: Boolean
+        get() = malSession != null && anilistSession != null
+
+    val effectiveMergedMode: Boolean
+        get() = isMergedMode && hasBothSessions
 
     val resolvedActiveProvider: AuthProvider?
         get() = when {

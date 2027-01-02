@@ -19,6 +19,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
+class MissingMalSessionException : IllegalStateException("No active MAL session.")
+
 sealed interface PrepareAuthResult {
     data class Ready(
         val provider: AuthProvider,
@@ -67,6 +69,7 @@ class AuthRepository(
     private val randomGenerator: OAuthRandomGenerator = PkceGenerator,
     private val malClientId: String,
     private val aniListClientId: String,
+    private val onProviderSignedOut: suspend (AuthProvider) -> Unit = {},
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -198,6 +201,23 @@ class AuthRepository(
             }
         }
 
+    suspend fun <T> withMalAuthRetry(
+        block: suspend (authorization: String) -> T,
+    ): T {
+        val session = refreshMalTokenIfNeeded(force = false).getOrNull()
+            ?: sessionStore.currentSessions().malSession
+            ?: throw MissingMalSessionException()
+
+        return try {
+            block("Bearer ${session.accessToken}")
+        } catch (http: HttpException) {
+            if (http.code() != 401) throw http
+            val refreshed = refreshMalTokenIfNeeded(force = true)
+                .getOrElse { throw http }
+            block("Bearer ${refreshed.accessToken}")
+        }
+    }
+
     suspend fun onBrowserAuthCancelled(): AuthProvider? = pendingOAuthStore.clearIfPending()
 
     suspend fun switchActiveProvider(provider: AuthProvider) {
@@ -206,9 +226,16 @@ class AuthRepository(
         }
     }
 
+    suspend fun setMergedMode(enabled: Boolean) {
+        withContext(ioDispatcher) {
+            sessionStore.setMergedMode(enabled)
+        }
+    }
+
     suspend fun signOut(provider: AuthProvider) {
         withContext(ioDispatcher) {
             sessionStore.clearSession(provider)
+            onProviderSignedOut(provider)
         }
     }
 
